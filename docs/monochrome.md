@@ -16,7 +16,7 @@ Use a single centered Settings dialog with a section list on the left and one sc
 - Use the same genre icon in Discover. Keep each tab’s filters independent. Search as the user types and show more titles as the bottom of the grid approaches.
 - Use one inset right-hand card for dates, month navigation and shows. Keep the header and scope controls fixed. Scroll only the list. Preserve the current selection when dismissing torrent search.
 - Preserve the provider's poster colors. Keep the slot neutral until artwork exists, including offline, missing, disabled and failed requests. Leave titles and progress visible below the slot. Never replace existing data with a full loading screen.
-- Keep backgrounds flat by default. If enabled, use low-opacity show artwork. Loading shapes use a static gradient to avoid continuous redraws and unsolicited motion.
+- Use low-opacity landscape artwork only behind Calendar. Keep the other pages flat. Loading shapes use a static gradient to avoid continuous redraws and unsolicited motion.
 
 ## Visual tokens
 

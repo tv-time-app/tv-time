@@ -59,3 +59,11 @@ Set `TV_TIME_SCREENSHOTS` to an empty folder for synthetic Iced view renders. Th
 ## License and credits
 
 Original source and application icons are [MIT licensed](LICENSE). The bundled [Vercel Geist and Geist Mono v1.10.0](https://github.com/vercel/geist-font/releases/tag/v1.10.0) fonts are distributed under the [SIL Open Font License](assets/OFL.txt). [TVmaze](https://www.tvmaze.com/api) supplies TV data under CC BY-SA. [Trakt](https://trakt.tv/) data and provider artwork remain subject to their respective terms. The source license does not cover provider content. No DuckieTV source or assets are bundled.
+
+### Calendar wallpapers
+
+Calendar rotates through library shows every minute and prioritizes the selected series. Settings → Appearance controls rotation and intensity. Set intensity to zero to keep posters without wallpaper. The new 34% default replaces the previous flat default on upgrade.
+
+For TMDB backdrops, launch with your own TMDB API read token in `TV_TIME_TMDB_READ_TOKEN`. TV Time looks up shows by TVDB ID, caches landscape artwork locally and falls back to Trakt artwork or TVmaze when needed. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+Discover opens on trending shows with a configured Trakt client ID. Without one it uses TVmaze. The filmstrip button toggles the movie chart.

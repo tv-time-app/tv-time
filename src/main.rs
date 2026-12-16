@@ -141,6 +141,8 @@ enum Msg {
     Pick(NaiveDate),
     Poster(u64, u64, Option<Vec<u8>>),
     Redraw,
+    #[cfg(target_os = "macos")]
+    RealignLights,
     Backdrop(u64, Option<u64>),
     MorePosters(usize),
     SearchDue(u64),
@@ -154,6 +156,7 @@ enum Msg {
     Backlog,
     Tick,
     CalendarFilter(String),
+    WeeklyShows,
     Query(String),
     Search,
     Results(u64, Result<Vec<Hit>, String>),
@@ -305,16 +308,27 @@ impl App {
         if self.library.hide_art {
             return Task::none();
         }
+        let backdrop = backdrop && self.display.intensity > 0;
+        let epoch = self.backdrop_epoch;
+        let path = store.dir.join(format!("backdrop-{id}.jpg"));
+        let load = artwork::load(
+            client.clone(),
+            store.dir.clone(),
+            id,
+            self.library.tvdb.get(&id).copied(),
+            self.library.artwork.get(&id).cloned(),
+            backdrop,
+        );
         Task::perform(
-            artwork::load(
-                client.clone(),
-                store.dir.clone(),
-                id,
-                self.library.tvdb.get(&id).copied(),
-                self.library.artwork.get(&id).cloned(),
-                backdrop && self.display.intensity > 0,
-            ),
-            |_| Msg::Redraw,
+            async move {
+                load.await;
+                if backdrop && path.is_file() {
+                    Msg::Backdrop(epoch, Some(id))
+                } else {
+                    Msg::Redraw
+                }
+            },
+            std::convert::identity,
         )
     }
     fn gallery_art(&self, skip: usize) -> Task<Msg> {
@@ -344,7 +358,7 @@ impl App {
         let mut unique = std::collections::HashSet::new();
         let ids: Vec<_> = self
             .library
-            .days::<62, _>(self.today, &Local)
+            .days::<42, _>(self.start, &Local)
             .into_iter()
             .flatten()
             .filter(|(_, e)| e.marks.watched_at.is_none())
@@ -362,7 +376,7 @@ impl App {
             self.backdrop = None;
             return Task::none();
         }
-        let start = (self.rotation / 5) % ids.len();
+        let start = self.rotation % ids.len();
         let choices: Vec<_> = ids
             .iter()
             .cycle()
@@ -376,6 +390,12 @@ impl App {
                 )
             })
             .collect();
+        if self.backdrop.is_none() {
+            self.backdrop = choices
+                .iter()
+                .map(|c| c.0)
+                .find(|id| dir.join(format!("backdrop-{id}.jpg")).is_file());
+        }
         self.backdrop_epoch += 1;
         let epoch = self.backdrop_epoch;
         self.backdrop_attempt = Some(std::time::Instant::now());
@@ -496,17 +516,21 @@ impl App {
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         #[cfg(target_os = "macos")]
+        let had_settings = self.settings.is_some();
+        #[cfg(target_os = "macos")]
         let align = matches!(&msg, Msg::Resize(_))
             || matches!(&msg,Msg::Desktop(e) if matches!(**e, desktop::Event::Restore(..)|desktop::Event::Zoom(_)));
         let task = self.handle_message(msg);
         #[cfg(target_os = "macos")]
-        if align {
+        if align || had_settings != self.settings.is_some() {
             return Task::batch([task, desktop::align_lights(self.desktop_scale())]);
         }
         task
     }
     fn handle_message(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            #[cfg(target_os = "macos")]
+            Msg::RealignLights => return desktop::position_lights(self.desktop_scale()),
             Msg::TitlePress(pressed) => self.title_pressed = pressed,
             Msg::DragWindow if std::mem::take(&mut self.title_pressed) => {
                 return iced::window::oldest()
@@ -763,10 +787,13 @@ impl App {
                 self.error = None;
                 self.backlog = false;
                 if page == Page::Discover {
-                    let load = if self.results.is_some() {
+                    let default_feed = !self.services.client_id.trim().is_empty();
+                    let load = if self.results.is_some()
+                        && (!self.query.is_empty() || self.metadata.trending == default_feed)
+                    {
                         self.result_art()
                     } else if self.query.trim().is_empty() {
-                        self.start_feed(self.metadata.trending)
+                        self.start_trending()
                     } else {
                         self.query_changed(self.query.clone())
                     };
@@ -802,9 +829,7 @@ impl App {
                     && !self.library.hide_art
                 {
                     self.rotation = self.rotation.wrapping_add(1);
-                    if self.rotation.is_multiple_of(5) {
-                        art = self.featured_art();
-                    }
+                    art = self.featured_art();
                 }
                 return Task::batch([
                     art,
@@ -885,6 +910,7 @@ impl App {
                 return self.accept_page(page, r);
             }
             Msg::MorePosters(limit) => return self.load_next(limit),
+            Msg::WeeklyShows => return self.start_feed(false),
             Msg::Query(value) => return self.query_changed(value),
             Msg::SearchDue(token)
                 if self.browse.waiting && self.request == token && self.page == Page::Discover =>
@@ -1006,6 +1032,13 @@ impl App {
             Msg::Select(id) => {
                 self.cancel();
                 self.selection = Some(id);
+                if !self.library.hide_art
+                    && self.display.intensity > 0
+                    && !self.library.hidden.contains(&id)
+                {
+                    self.backdrop_epoch += 1;
+                    self.backdrop_attempt = Some(std::time::Instant::now());
+                }
                 self.expanded_show = false;
                 self.season = None;
                 self.unwatched = false;

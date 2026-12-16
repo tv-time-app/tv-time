@@ -171,6 +171,7 @@ impl App {
         }
         let art = self
             .selection
+            .filter(|id| !self.library.hidden.contains(id))
             .and_then(|id| self.cached("backdrop", id))
             .or_else(|| {
                 self.backdrop
@@ -182,12 +183,22 @@ impl App {
         let opacity =
             f32::from(self.display.intensity.min(55)) * if p.dark { 0.01 } else { 0.0047 };
         if let Some(path) = art {
-            image(path)
-                .content_fit(ContentFit::Cover)
-                .width(Fill)
-                .height(Fill)
-                .opacity(opacity)
-                .into()
+            let scrim = if p.dark {
+                Color::BLACK.scale_alpha(0.62)
+            } else {
+                Color::WHITE.scale_alpha(0.50)
+            };
+            stack![
+                image(path)
+                    .content_fit(ContentFit::Cover)
+                    .width(Fill)
+                    .height(Fill)
+                    .opacity(opacity),
+                container(space().width(Fill).height(Fill)).style(move |_| bg(scrim))
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into()
         } else {
             space().width(Fill).height(Fill).into()
         }

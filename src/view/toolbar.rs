@@ -253,7 +253,7 @@ impl App {
                                 } else {
                                     "On TV this week"
                                 },
-                                Msg::Query(String::new()),
+                                Msg::WeeklyShows,
                             )
                         } else {
                             ("Trending", metadata::msg(metadata::Event::Trending))
@@ -266,13 +266,25 @@ impl App {
                             go,
                         ));
                     }
+                    let movies = self.charts.visible;
+                    tools = tools.push(tool(
+                        "movies",
+                        if movies { "Back to shows" } else { "Movies" },
+                        "M3 4H21V20H3ZM7 4V20M17 4V20M3 9H7M17 9H21M3 15H7M17 15H21M7 12H17",
+                        movies,
+                        Msg::Chart(if movies {
+                            charts::Event::Back
+                        } else {
+                            charts::Event::Open
+                        }),
+                    ));
                 }
                 tools = tools.push(self.top_icon(
                     "genre-button",
                     self.current_genre().unwrap_or(lang.label("Genre")),
                     FUNNEL,
-                    self.charts.visible || self.browse.menu || self.current_genre().is_some(),
-                    Some(Msg::GenreMenu(true)),
+                    self.browse.menu || (!self.charts.visible && self.current_genre().is_some()),
+                    (!self.charts.visible).then_some(Msg::GenreMenu(true)),
                 ));
             }
 
@@ -398,7 +410,7 @@ impl App {
                         Page::Schedule => 1,
                         Page::Library => 2,
                         Page::Discover => {
-                            1 + usize::from(!self.services.client_id.trim().is_empty())
+                            2 + usize::from(!self.services.client_id.trim().is_empty())
                         }
                         Page::Transfers => 4,
                         Page::Media => unreachable!(),

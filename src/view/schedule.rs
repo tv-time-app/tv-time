@@ -202,10 +202,10 @@ impl App {
                 let adjacent = date.month() != self.start.month();
                 let entries = &days[idx];
                 let lines = listings(entries, self.display.group);
-                let badge_size = if compact { 22 } else { 26 };
+                let badge_size = if compact { 24 } else { 28 };
                 let number = text(date.day().to_string())
                     .font(SEMIBOLD)
-                    .size(if compact { 14 } else { 15 })
+                    .size(if compact { 16 } else { 17 })
                     .color(if today {
                         p.paper
                     } else if adjacent {
@@ -231,7 +231,7 @@ impl App {
                         }
                         style
                     });
-                let date_label = container(badge).align_right(Fill).padding([4, 6]);
+                let date_label = container(badge).align_right(Fill).padding([3, 5]);
                 // Empty space stays clickable without painting a week-long
                 // slab of hover color. Only the actual controls respond visually.
                 let hit = button(space().width(Fill).height(Fill))

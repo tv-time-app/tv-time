@@ -309,6 +309,7 @@ pub(crate) fn trusted_image(url: &str) -> bool {
         return false;
     };
     [
+        "https://image.tmdb.org/t/p/",
         "https://static.tvmaze.com/uploads/images/",
         "https://media.trakt.tv/shows/",
         "https://walter-r2.trakt.tv/images/shows/",

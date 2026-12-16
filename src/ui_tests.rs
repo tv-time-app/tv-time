@@ -972,15 +972,78 @@ fn chart_switch_keeps_toolbar_in_place() {
     let before = pos(&app);
     assert!(render(&app).find("Shows").is_err());
     click_genre(&mut app);
-    click(&mut app, "Movies");
+    assert!(render(&app).find("Movies").is_err());
+    assert!(render(&app).find("Shows").is_err());
+    let _ = app.update(Msg::GenreMenu(false));
+    click_icon(&mut app, "movies");
     assert!(app.charts.visible && !app.browse.menu);
     assert_eq!(pos(&app), before);
-    click_genre(&mut app);
-    click(&mut app, "Shows");
+    click_icon(&mut app, "movies");
     assert!(!app.charts.visible && !app.browse.menu);
     app.library.shows.clear();
     click(&mut app, "Calendar");
     assert!(render(&app).find("+  Add a show").is_err());
     let _ = app.update(Msg::Pick(app.today));
     assert!(render(&app).find("+  Add a show").is_err());
+}
+
+#[test]
+fn discover_defaults_to_tv_trending_and_restores_it_after_search() {
+    let (_dir, mut app) = fixture();
+    app.services.client_id = "fixture".into();
+    let _ = app.update(Msg::Go(Page::Discover));
+    assert!(app.metadata.trending && !app.charts.visible);
+    click_icon(&mut app, "trending");
+    assert!(!app.metadata.trending);
+    let _ = app.update(Msg::Query("Test".into()));
+    let _ = app.update(Msg::Query(String::new()));
+    assert!(app.metadata.trending);
+}
+
+#[test]
+fn calendar_keeps_previous_scene_until_latest_selection_is_ready() {
+    let (_dir, mut app) = fixture();
+    app.display.intensity = 34;
+    app.library.hide_art = false;
+    app.backdrop = Some(0);
+    let _ = app.update(Msg::Select(1));
+    let first = app.backdrop_epoch;
+    let _ = app.update(Msg::Select(2));
+    let _ = app.update(Msg::Backdrop(first, Some(1)));
+    assert_eq!(app.backdrop, Some(0));
+    let _ = app.update(Msg::Backdrop(app.backdrop_epoch, Some(2)));
+    assert_eq!(app.backdrop, Some(2));
+    app.change_display(Change::Intensity(0));
+    assert_eq!(DisplayPrefs::load(app.store.as_ref()).intensity, 0);
+}
+
+#[tokio::test]
+#[ignore = "Fetches TVmaze landscape artwork into a temporary calendar fixture"]
+async fn live_calendar_wallpaper_themes() {
+    let (dir, mut app) = fixture();
+    let id = crate::migration::TRAKT_BASE + 1039;
+    assert!(
+        artwork::load(
+            provider::client().unwrap(),
+            dir.path().into(),
+            id,
+            Some(79257),
+            None,
+            true
+        )
+        .await
+    );
+    let show = &mut app.library.shows[0];
+    show.id = id;
+    app.backdrop = Some(id);
+    app.library.hide_art = false;
+    app.display = DisplayPrefs::default();
+    app.window = Size::new(1280., 860.);
+    for (name, mode) in [
+        ("wallpaper-light", appearance::Appearance::Light),
+        ("wallpaper-dark", appearance::Appearance::Dark),
+    ] {
+        app.display.appearance = mode;
+        snapshot(&app, name);
+    }
 }

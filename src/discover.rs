@@ -151,7 +151,7 @@ impl App {
         self.browse.limit = PAGE_SIZE;
         if self.query.trim().is_empty() {
             self.query.clear();
-            return self.start_feed(false);
+            return self.start_trending();
         }
         self.browse.waiting = true;
         let token = self.request;

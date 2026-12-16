@@ -24,6 +24,7 @@ pub struct DisplayPrefs {
     pub codes: bool,
     pub show_downloads: bool,
     pub group: bool,
+    #[serde(rename = "calendar_wallpaper", alias = "intensity")]
     pub intensity: u8,
     pub rotate: bool,
     pub list: bool,
@@ -37,7 +38,7 @@ impl Default for DisplayPrefs {
             codes: true,
             show_downloads: true,
             group: true,
-            intensity: 0,
+            intensity: 34,
             rotate: true,
             list: false,
             sort: Order::Name,
@@ -48,7 +49,14 @@ impl DisplayPrefs {
     pub fn load(store: Option<&Store>) -> Self {
         store
             .and_then(|s| fs::read(s.dir.join("appearance.json")).ok())
-            .and_then(|v| serde_json::from_slice(&v).ok())
+            .and_then(|v| {
+                let mut value: serde_json::Value = serde_json::from_slice(&v).ok()?;
+                // Upgrade the previous flat calendar default once. New explicit zeroes persist.
+                if value["intensity"].as_u64() == Some(0) {
+                    value.as_object_mut()?.remove("intensity");
+                }
+                serde_json::from_value(value).ok()
+            })
             .unwrap_or_default()
     }
     fn save(self, store: &Store) -> std::io::Result<()> {

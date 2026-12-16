@@ -61,6 +61,33 @@ async fn resolve(
     Some((poster.or(fallback), background))
 }
 
+async fn tmdb_scene(client: &Client, base: &str, tvdb: u64, token: &str) -> Option<String> {
+    let data: serde_json::Value = client
+        .get(format!("{base}/find/{tvdb}"))
+        .query(&[("external_source", "tvdb_id")])
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let path = data["tv_results"][0]["backdrop_path"]
+        .as_str()?
+        .strip_prefix('/')?;
+    if !path.ends_with(".jpg")
+        || !path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return None;
+    }
+    Some(format!("https://image.tmdb.org/t/p/w1280/{path}"))
+}
+
 fn write_image(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(&bytes)?;
@@ -93,7 +120,13 @@ pub async fn load(
 ) -> bool {
     let poster = dir.join(format!("poster-{id}.jpg"));
     let background = dir.join(format!("backdrop-{id}.jpg"));
-    let complete = || poster.is_file() && (!backdrop || background.is_file());
+    let complete = || {
+        if backdrop {
+            background.is_file()
+        } else {
+            poster.is_file()
+        }
+    };
     if complete() {
         return false;
     }
@@ -105,20 +138,36 @@ pub async fn load(
         return false;
     }
     let mut changed = false;
+    if backdrop
+        && !background.is_file()
+        && let Some(external) = tvdb.filter(|v| (1..TRAKT_BASE).contains(v))
+        && let Ok(token) = std::env::var("TV_TIME_TMDB_READ_TOKEN")
+        && !token.trim().is_empty()
+    {
+        let url = tmdb_scene(
+            &client,
+            "https://api.themoviedb.org/3",
+            external,
+            token.trim(),
+        )
+        .await;
+        changed |= cache(&client, &background, url).await;
+    }
     if let Some((cover, scene)) = sources {
-        changed |= cache(&client, &poster, Some(cover)).await;
         if backdrop {
             changed |= cache(&client, &background, Some(scene)).await;
         }
+        if !backdrop || !background.is_file() {
+            changed |= cache(&client, &poster, Some(cover)).await;
+        }
     }
     if !complete()
-        && let Some((cover, scene)) =
-            resolve(&client, TVMAZE, id, tvdb, backdrop && !background.is_file()).await
+        && let Some((cover, scene)) = resolve(&client, TVMAZE, id, tvdb, backdrop).await
     {
-        changed |= cache(&client, &poster, cover).await;
         if backdrop {
             changed |= cache(&client, &background, scene).await;
         }
+        changed |= cache(&client, &poster, cover).await;
     }
     changed
 }
@@ -132,6 +181,28 @@ mod tests {
         matchers::{path, query_param},
     };
 
+    #[tokio::test]
+    async fn tmdb_uses_tv_series_backdrop_by_external_id() {
+        let server = MockServer::start().await;
+        Mock::given(path("/find/42"))
+            .and(query_param("external_source", "tvdb_id"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer fixture",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "tv_results":[{"backdrop_path":"/wide.jpg"}],
+                "movie_results":[{"backdrop_path":"/other.jpg"}]
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            tmdb_scene(&Client::new(), &server.uri(), 42, "fixture")
+                .await
+                .as_deref(),
+            Some("https://image.tmdb.org/t/p/w1280/wide.jpg")
+        );
+    }
     #[tokio::test]
     async fn tvdb_match_reuses_primary_poster_and_lazily_resolves_backdrop() {
         let server = MockServer::start().await;

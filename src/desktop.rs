@@ -507,6 +507,18 @@ impl App {
 
 #[cfg(target_os = "macos")]
 pub fn align_lights(scale: f32) -> Task<Msg> {
+    // AppKit can relayout its title bar after the current event finishes.
+    Task::batch([
+        position_lights(scale),
+        Task::perform(
+            async { tokio::time::sleep(std::time::Duration::from_millis(120)).await },
+            |_| Msg::RealignLights,
+        ),
+    ])
+}
+
+#[cfg(target_os = "macos")]
+pub fn position_lights(scale: f32) -> Task<Msg> {
     use objc2_app_kit::{NSView, NSWindowButton as Button, NSWindowStyleMask};
     use raw_window_handle::RawWindowHandle;
     window::oldest().then(move |id| {
@@ -542,7 +554,18 @@ pub fn align_lights(scale: f32) -> Task<Msg> {
             }
             frame.origin.y += frame.size.height - height;
             frame.size.height = height;
-            group.setFrame(frame);
+            if group.frame() != frame {
+                group.setFrame(frame);
+            }
+            group.layoutSubtreeIfNeeded();
+            // The native button bar can have a different height and origin
+            // from its container. Convert the toolbar into its coordinates.
+            let mut toolbar = view.bounds();
+            if !view.isFlipped() {
+                toolbar.origin.y += toolbar.size.height - height;
+            }
+            toolbar.size.height = height;
+            let target = bar.convertRect_fromView(toolbar, Some(view));
             for kind in [
                 Button::CloseButton,
                 Button::MiniaturizeButton,
@@ -550,7 +573,7 @@ pub fn align_lights(scale: f32) -> Task<Msg> {
             ] {
                 if let Some(button) = win.standardWindowButton(kind) {
                     let mut rect = button.frame();
-                    rect.origin.y = (bar.frame().size.height - rect.size.height) * 0.5;
+                    rect.origin.y = target.origin.y + (target.size.height - rect.size.height) * 0.5;
                     button.setFrameOrigin(rect.origin);
                 }
             }
