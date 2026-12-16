@@ -2,6 +2,8 @@ name: Rust checks
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  ICED_TEST_BACKEND: tiny-skia
 jobs:
   check:
     strategy:

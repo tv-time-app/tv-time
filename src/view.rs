@@ -17,7 +17,13 @@ const GREEN: Color = color!(0x326946);
 const CLEAR: Color = Color::TRANSPARENT;
 const BOLD: Font = Font {
     weight: font::Weight::Bold,
-    ..Font::DEFAULT
+    ..Font::with_name(if cfg!(target_os = "macos") {
+        "Avenir Next"
+    } else if cfg!(target_os = "windows") {
+        "Segoe UI"
+    } else {
+        "DejaVu Sans"
+    })
 };
 const DISPLAY: Font = Font {
     weight: font::Weight::Semibold,
@@ -349,7 +355,10 @@ impl App {
                 let mut cell = stack![surface].width(Fill).height(Fill).clip(true);
                 if !entries.is_empty() {
                     let mut events = column![].spacing(2).padding(3);
-                    let visible = if entries.len() > slots {
+                    let narrow = self.window.width < 985. && self.has_drawer();
+                    let visible = if narrow {
+                        0
+                    } else if entries.len() > slots {
                         slots - 1
                     } else {
                         slots
@@ -407,12 +416,21 @@ impl App {
                         ]);
                     }
                     if entries.len() > visible {
+                        let count = entries.len() - visible;
+                        let caption = if narrow {
+                            format!("• {count}")
+                        } else if visible == 0 {
+                            format!("{count} episodes")
+                        } else {
+                            format!("+{count} more")
+                        };
                         events = events.push(
-                            ghost(
-                                &format!("+{} more", entries.len() - visible),
-                                Msg::Pick(date),
-                            )
-                            .padding([1, 4]),
+                            button(text(caption).size(12).wrapping(text::Wrapping::None))
+                                .padding([2, 4])
+                                .clip(true)
+                                .width(Fill)
+                                .on_press(Msg::Pick(date))
+                                .style(|_, s| paint(Color::from_rgba8(13, 18, 27, 0.75), WHITE, s)),
                         );
                     }
                     cell = cell.push(events);
@@ -502,6 +520,13 @@ impl App {
             page = page.push(note("Loading from TVmaze…"));
         }
         if add {
+            if self.results.is_none() && !self.pending {
+                if self.error.is_some() && self.query.is_empty() {
+                    page = page.push(ghost("Retry", Msg::Go(Page::Discover)));
+                } else if !self.query.is_empty() && self.error.is_none() {
+                    page = page.push(note("Press Enter to search TVmaze."));
+                }
+            }
             if let Some(hits) = &self.results {
                 if hits.is_empty() {
                     page = page.push(note("No shows found. Try another title."));
@@ -553,7 +578,16 @@ impl App {
             }
         }
         page = page
-            .push(scrollable(tiles.wrap()).id("gallery").height(Fill))
+            .push(
+                scrollable(
+                    container(tiles.wrap())
+                        .width(Fill)
+                        .padding(iced::Padding::default().right(16)),
+                )
+                .width(Fill)
+                .id("gallery")
+                .height(Fill),
+            )
             .push(note("TV data by TVmaze   ·   CC BY-SA"));
         container(page).padding(24).style(|_| bg(SURFACE)).into()
     }
@@ -570,7 +604,7 @@ impl App {
                 .width(137)
                 .height(192)
                 .into(),
-            None => container(text(name).font(DISPLAY).size(18).center())
+            None => container(text(truncate(name, 46)).font(DISPLAY).size(18).center())
                 .width(137)
                 .height(192)
                 .align_x(Center)
@@ -580,7 +614,7 @@ impl App {
                 .into(),
         };
         let label = container(
-            text(truncate(name, 18))
+            text(truncate(name, 16))
                 .size(13)
                 .font(BOLD)
                 .wrapping(text::Wrapping::None),
@@ -787,7 +821,12 @@ impl App {
             }
         }
         content
-            .push(scrollable(list).id("episodes").height(Fill))
+            .push(
+                scrollable(list.width(Fill).padding(iced::Padding::default().right(16)))
+                    .width(Fill)
+                    .id("episodes")
+                    .height(Fill),
+            )
             .height(Fill)
             .into()
     }

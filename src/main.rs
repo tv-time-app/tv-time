@@ -261,6 +261,9 @@ impl App {
                     ]);
                 }
                 if page == Page::Discover {
+                    if let Err(e) = &self.client {
+                        self.error = Some(e.clone());
+                    }
                     return operation::focus("search");
                 }
                 if page == Page::Library {
@@ -628,3 +631,6 @@ mod navigation_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ui_tests;
