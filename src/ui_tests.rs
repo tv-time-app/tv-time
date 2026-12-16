@@ -1,7 +1,7 @@
 use super::*;
-use airlume_core::Episode;
 use chrono::TimeZone;
 use iced_test::Simulator;
+use tv_time_core::Episode;
 
 fn render(app: &App) -> Simulator<'_, Msg> {
     Simulator::with_size(
@@ -29,7 +29,7 @@ fn click(app: &mut App, label: &str) {
     }
 }
 fn snapshot(app: &App, name: &str) {
-    if let Some(dir) = std::env::var_os("AIRLUME_SCREENSHOTS") {
+    if let Some(dir) = std::env::var_os("TV_TIME_SCREENSHOTS") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(
@@ -155,7 +155,7 @@ fn desktop_navigation() {
                     title: format!("Chapter {}", n + 1),
                     airs: Some(at),
                     special: false,
-                    marks: airlume_core::Marks {
+                    marks: tv_time_core::Marks {
                         watched_at: (day < 12).then_some(at),
                         downloaded: day < 12,
                     },
@@ -179,18 +179,25 @@ fn desktop_navigation() {
     snapshot(&app, "calendar");
     click(&mut app, "Library");
     snapshot(&app, "library");
+    click(&mut app, "Settings");
     click(&mut app, "Downloads");
+    snapshot(&app, "download-settings");
+    click(&mut app, "Open downloads");
     snapshot(&app, "downloads");
     assert_eq!(app.page, Page::Transfers);
     click(&mut app, "Search indexer");
     assert!(app.services.show_source);
     snapshot(&app, "indexer");
     click(&mut app, "Done");
-    let _ = app.update(Msg::Go(Page::Connections));
+    click(&mut app, "Settings");
+    click(&mut app, "Sync & backups");
     app.services.client_id.clear();
     snapshot(&app, "sync");
-    click(&mut app, "Done");
-    click(&mut app, "Unwatched");
+    click(&mut app, "Close");
+    click(&mut app, "Library");
+    click(&mut app, "Settings");
+    click(&mut app, "Calendar options");
+    click(&mut app, "Unwatched this month");
     assert!(app.backlog);
     snapshot(&app, "unwatched");
     click(&mut app, "Calendar");
@@ -199,10 +206,320 @@ fn desktop_navigation() {
     snapshot(&app, "empty");
     click(&mut app, "Library");
     snapshot(&app, "first-run");
-    click(&mut app, "Sync & backups");
-    assert_eq!(app.page, Page::Connections);
-    let _ = app.update(Msg::Go(Page::Settings));
+    assert!(render(&app).find("Sync & backups").is_err());
+    click(&mut app, "Settings");
     snapshot(&app, "settings");
     click(&mut app, "Close");
-    assert_eq!(app.page, Page::Schedule);
+    assert!(app.settings.is_none());
+    assert_eq!(app.page, Page::Library);
+}
+
+#[test]
+fn appearance_week_and_library_controls() {
+    let (dir, mut app) = fixture();
+    app.window = Size::new(1180., 780.);
+    click(&mut app, "Settings");
+    click(&mut app, "Light");
+    assert!(!app.colors().dark);
+    click(&mut app, "System");
+    let _ = app.update(Msg::SystemMode(iced::theme::Mode::Dark));
+    assert!(app.colors().dark);
+    let _ = app.update(Msg::SystemMode(iced::theme::Mode::Light));
+    assert!(!app.colors().dark);
+    click(&mut app, "Light");
+    snapshot(&app, "appearance");
+    click(&mut app, "Close");
+    snapshot(&app, "light");
+    click(&mut app, "Week");
+    assert_eq!(app.week, Some(app.today));
+    snapshot(&app, "week");
+    let _ = app.update(Msg::Month(1));
+    assert_eq!(app.week, Some(app.today + chrono::Days::new(7)));
+    click(&mut app, "Today");
+    assert_eq!(app.week, Some(app.today));
+    click(&mut app, "Month");
+    assert_eq!(app.week, None);
+    click(&mut app, "Library");
+    click(&mut app, "Settings");
+    click(&mut app, "Library & metadata");
+    click(&mut app, "List");
+    click(&mut app, "Close");
+    assert!(app.display.list);
+    snapshot(&app, "list");
+    click(&mut app, "Blue Harbor");
+    click(&mut app, "Details");
+    snapshot(&app, "details");
+    assert!(app.expanded_show);
+    drop(app);
+    let next = App::with_store(Store::at(dir.path().to_owned()));
+    assert!(!next.colors().dark && next.display.list);
+}
+#[test]
+fn grouped_releases_and_specials() {
+    let (_dir, mut app) = fixture();
+    let show = app.library.shows.iter_mut().find(|s| s.id == 0).unwrap();
+    let mut extra = show.episodes[1].clone();
+    extra.id = 400;
+    extra.number = Some(10);
+    extra.special = true;
+    extra.season = 0;
+    show.episodes.push(extra);
+    let _ = app.update(Msg::Specials(false));
+    assert_eq!(app.library.days::<1, _>(app.today, &Local)[0].len(), 5);
+    let _ = app.update(Msg::ShowSpecials(0, Some(true)));
+    assert_eq!(app.library.days::<1, _>(app.today, &Local)[0].len(), 6);
+    let _ = app.update(Msg::MarkSeason(0, Some(1)));
+    assert!(
+        app.library
+            .show(0)
+            .unwrap()
+            .episodes
+            .iter()
+            .filter(|e| e.special)
+            .all(|e| e.marks.watched_at.is_none())
+    );
+    let _ = app.update(Msg::MarkDay(app.today));
+    assert!(
+        app.library.days::<1, _>(app.today, &Local)[0]
+            .iter()
+            .all(|(_, ep)| ep.marks.watched_at.is_some())
+    );
+}
+
+#[tokio::test]
+#[ignore = "Read-only public catalog lookup. Uses a temporary library and backup."]
+async fn live_desktop_follow_review_restore() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    async fn run(app: &mut App, first: Msg) {
+        let mut tasks = vec![app.update(first)];
+        while let Some(task) = tasks.pop() {
+            if let Some(mut stream) = into_stream(task) {
+                while let Some(action) = stream.next().await {
+                    // Window focus and scrolling are handled by Iced in the running app.
+                    if let Action::Output(m) = action {
+                        tasks.push(app.update(m))
+                    }
+                }
+            }
+        }
+        assert!(app.error.is_none(), "{:?}", app.error);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::with_store(Store::at(dir.path().into()));
+    app.library.hide_art = true;
+    app.page = Page::Discover;
+    run(&mut app, Msg::Query("Planet Earth".into())).await;
+    run(&mut app, Msg::Search).await;
+    let hit = app
+        .results
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|h| h.tvdb() == Some(79257))
+        .unwrap();
+    let id = hit.id;
+    let name = hit.name.clone();
+    run(&mut app, Msg::Load(id, name)).await;
+    assert_eq!(app.selection, Some(id));
+    assert!(app.metadata.details(id).is_some());
+    let first = app
+        .library
+        .show(id)
+        .unwrap()
+        .episodes
+        .iter()
+        .find(|e| e.season == 1 && e.number == Some(1))
+        .unwrap()
+        .id;
+    run(&mut app, Msg::Toggle(id, first, Toggle::Watched)).await;
+    let file = dir.path().join("backup.json");
+    Store::export(&file, &app.library).unwrap();
+    let _ = app.update(Msg::Confirm(true));
+    let _ = app.update(Msg::Remove(id));
+    assert!(app.library.shows.is_empty());
+    let api = trakt::Api::new("", None).unwrap();
+    let review = reconcile::import(
+        &api,
+        app.library.clone(),
+        &std::fs::read(file).unwrap(),
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    app.services.staged_at = app.services.revision;
+    let epoch = app.services.auth_generation;
+    run(
+        &mut app,
+        integrations::msg(integrations::Event::Ready(epoch, Ok(review))),
+    )
+    .await;
+    run(
+        &mut app,
+        integrations::msg(integrations::Event::Apply(false)),
+    )
+    .await;
+    assert!(
+        dir.path()
+            .join("Recovery")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some()
+    );
+    drop(app);
+    let restarted = App::with_store(Store::at(dir.path().into()));
+    let e = restarted
+        .library
+        .show(id)
+        .unwrap()
+        .episodes
+        .iter()
+        .find(|e| e.id == first)
+        .unwrap();
+    assert!(e.marks.watched_at.is_some() && e.marks.downloaded);
+}
+
+#[test]
+fn settings_is_modal_and_preserves_calendar_selection() {
+    let (_dir, mut app) = fixture();
+    assert!(render(&app).find("Sync").is_err());
+    assert!(render(&app).find("Unwatched").is_err());
+    assert!(render(&app).find("Downloads").is_err());
+    click(&mut app, "Settings");
+    assert!(!app.has_drawer());
+    assert_eq!(app.settings, Some(view::Section::Home));
+    snapshot(&app, "popover");
+    click(&mut app, "Calendar options");
+    assert_eq!(app.settings, Some(view::Section::Calendar));
+    snapshot(&app, "calendar-settings");
+    let mut pop = render(&app);
+    pop.point_at(iced::Point::new(12., 75.));
+    pop.simulate(iced_test::simulator::click());
+    let messages = pop.into_messages().collect::<Vec<_>>();
+    assert!(matches!(messages.as_slice(), [Msg::DismissSettings]));
+    for msg in messages {
+        let _ = app.update(msg);
+    }
+    assert_eq!(app.settings, None);
+    assert!(app.month_picker.is_none());
+    click(&mut app, "5 episodes");
+    click(&mut app, "Settings");
+    assert_eq!(app.day, Some(app.today));
+    assert!(app.has_drawer());
+    for event in iced_test::simulator::tap_key(iced::keyboard::key::Named::Escape, None) {
+        if let iced::Event::Keyboard(key) = event {
+            let _ = app.update(Msg::Key(key));
+        }
+    }
+    assert_eq!(app.settings, None);
+    assert_eq!(app.day, Some(app.today));
+}
+
+#[test]
+fn pending_artwork_is_scoped_to_the_current_search() {
+    let (_dir, mut app) = fixture();
+    app.window = Size::new(1180., 780.);
+    let _ = app.update(Msg::Go(Page::Discover));
+    assert!(app.pending);
+    snapshot(&app, "discovery-loading");
+    let hit = provider::Hit::from_trakt(&serde_json::json!({
+        "title":"Harbor Lights","ids":{"trakt":3},
+        "images":{"poster":["media.trakt.tv/shows/harbor-lights.jpg"]}
+    }))
+    .unwrap();
+    let id = hit.id;
+    let gen_id = app.request;
+    let _ = app.update(Msg::Results(gen_id, Ok(vec![hit])));
+    assert!(!app.pending && app.loading_posters.contains(&id));
+    snapshot(&app, "poster-loading");
+    let _ = app.update(Msg::Poster(gen_id.wrapping_sub(1), id, None));
+    assert!(app.loading_posters.contains(&id));
+    let _ = app.update(Msg::Poster(gen_id, id, None));
+    assert!(app.loading_posters.is_empty());
+    render(&app).find("Harbor Lights").unwrap();
+    let _ = app.update(Msg::Chart(charts::Event::Open));
+    snapshot(&app, "chart-loading");
+    let _ = app.update(Msg::Go(Page::Library));
+    let _ = app.update(Msg::Select(0));
+    app.expanded_show = true;
+    app.metadata.loading = true;
+    snapshot(&app, "details-loading");
+}
+
+#[test]
+fn library_watch_button_combines_with_search_and_counts_the_whole_library() {
+    let (_dir, mut app) = fixture();
+    let now = chrono::Utc::now();
+    for show in &mut app.library.shows {
+        for ep in &mut show.episodes {
+            ep.airs = Some(if ep.id == 4 || show.id == 4 {
+                now + chrono::Days::new(5)
+            } else {
+                now - chrono::Days::new(1)
+            });
+            if show.id == 0 || ep.id == 1 {
+                ep.marks.watched_at = Some(now);
+            }
+        }
+    }
+    click(&mut app, "Library");
+    let mut library = render(&app);
+    library.find("5 shows").unwrap();
+    for removed in ["+  Add show", "List", "Title", "Unwatched"] {
+        assert!(library.find(removed).is_err());
+    }
+    drop(library);
+    click(&mut app, "All shows");
+    assert_eq!(app.visible_shows().len(), 3);
+    let _ = app.update(Msg::Filter("   bLuE  ".into()));
+    assert_eq!(app.visible_shows()[0].id, 1);
+    render(&app).find("5 shows").unwrap();
+    click(&mut app, "Unwatched");
+    assert!(app.visible_shows().is_empty());
+    click(&mut app, "Clear filter");
+    assert_eq!(app.visible_shows().len(), 5);
+    click(&mut app, "All shows");
+    click(&mut app, "Unwatched");
+    assert_eq!(app.visible_shows().len(), 1);
+    assert_eq!(app.visible_shows()[0].id, 0);
+    snapshot(&app, "library-watched");
+    click(&mut app, "Watched");
+    assert_eq!(app.visible_shows().len(), 5);
+}
+
+#[test]
+fn credits_live_only_in_library_preferences() {
+    let (_dir, mut app) = fixture();
+    let credit = "TVmaze  ·  CC BY-SA";
+    for page in [Page::Schedule, Page::Library, Page::Discover] {
+        let _ = app.update(Msg::Go(page));
+        let mut ui = render(&app);
+        assert!(ui.find(credit).is_err());
+        assert!(ui.find("Sync").is_err());
+    }
+    click(&mut app, "Settings");
+    click(&mut app, "Library & metadata");
+    render(&app).find(credit).unwrap();
+    snapshot(&app, "library-settings");
+    click(&mut app, "Close");
+    assert_eq!(app.page, Page::Discover);
+}
+
+#[test]
+fn titlebar_clicks_and_tab_clicks_are_distinct() {
+    let (_dir, app) = fixture();
+    let mut sim = render(&app);
+    sim.point_at(iced::Point::new(168., 36.));
+    sim.simulate(iced_test::simulator::click());
+    sim.simulate(iced_test::simulator::click());
+    let events = sim.into_messages().collect::<Vec<_>>();
+    assert!(events.iter().any(|m| matches!(m, Msg::ZoomWindow)));
+    assert!(!events.iter().any(|m| matches!(m, Msg::DragWindow)));
+    let mut sim = render(&app);
+    sim.click("Library").unwrap();
+    assert!(matches!(
+        sim.into_messages().collect::<Vec<_>>().as_slice(),
+        [Msg::Go(Page::Library) | Msg::TitlePress(false), ..]
+    ));
 }

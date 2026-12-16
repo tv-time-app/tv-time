@@ -3,10 +3,10 @@ use crate::{
     provider,
     trakt::{Api, Outcome, Upload},
 };
-use airlume_core::{Library, Marks, Show};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use tv_time_core::{Library, Marks, Show};
 
 #[derive(Debug, Clone)]
 pub struct Review {
@@ -15,6 +15,8 @@ pub struct Review {
     pub issues: Vec<String>,
     pub upload: Upload,
     pub changed: Vec<String>,
+    pub removals: Vec<String>,
+    pub(crate) checkpoint: Option<crate::reconcile::Checkpoint>,
 }
 impl Review {
     pub fn new(library: Library) -> Self {
@@ -24,6 +26,8 @@ impl Review {
             issues: vec![],
             upload: Upload::default(),
             changed: vec![],
+            removals: vec![],
+            checkpoint: None,
         }
     }
     fn finish(mut self, initial: usize, marks: usize) -> Self {
@@ -63,10 +67,10 @@ fn update(marks: &mut Marks, incoming: &Marks) -> bool {
 pub fn native(data: &[u8]) -> Outcome<Review> {
     let v: Value = serde_json::from_slice(data).map_err(|_| "Invalid JSON.")?;
     if v["version"] != 1 {
-        return Err("Unsupported Airlume backup version.".into());
+        return Err("Unsupported TV Time backup version.".into());
     }
     let mut l: Library =
-        serde_json::from_value(v["library"].clone()).map_err(|_| "Invalid Airlume library.")?;
+        serde_json::from_value(v["library"].clone()).map_err(|_| "Invalid TV Time library.")?;
     let mut shows = HashSet::new();
     for s in &l.shows {
         let mut eps = HashSet::new();
@@ -121,14 +125,14 @@ async fn maze_show(api: &Api, tvdb: u64, lib: &Library) -> Outcome<Show> {
     let name = value["name"].as_str().ok_or("Missing TVmaze title")?;
     provider::load_at(&api.http, &api.maze, id, name.into()).await
 }
-type Code = (u32, u32);
+pub(crate) type Code = (u32, u32);
 fn code(season: &Value, ep: &Value) -> Option<Code> {
     Some((
         number(season)?.try_into().ok()?,
         number(ep)?.try_into().ok()?,
     ))
 }
-fn positions(s: &Show) -> HashMap<Code, usize> {
+pub(crate) fn positions(s: &Show) -> HashMap<Code, usize> {
     let mut indexes = HashMap::new();
     let mut ambiguous = HashSet::new();
     for (i, e) in s.episodes.iter().enumerate() {
@@ -271,7 +275,7 @@ pub async fn import(api: &Api, library: Library, bytes: &[u8]) -> Outcome<Review
     }
     let series = v["series"]
         .as_object()
-        .ok_or("Expected a DuckieTV or Airlume backup.")?;
+        .ok_or("Expected a DuckieTV or TV Time backup.")?;
     let trakt = flag(&v["settings"]["useTrakt_id"]);
     if trakt {
         api.validate()?
@@ -320,11 +324,13 @@ pub async fn import(api: &Api, library: Library, bytes: &[u8]) -> Outcome<Review
 }
 
 #[derive(Default)]
-struct Remote {
+pub(crate) struct Remote {
     title: String,
     trakt: Option<u64>,
     artwork: (String, String),
-    marks: BTreeMap<Code, Marks>,
+    pub(crate) marks: BTreeMap<Code, Marks>,
+    pub(crate) plays: BTreeMap<Code, u64>,
+    pub(crate) collected_at: BTreeMap<Code, DateTime<Utc>>,
 }
 fn catalog_id(value: &Value) -> Option<u64> {
     number(value).filter(|id| (1..TRAKT_BASE).contains(id))
@@ -377,8 +383,14 @@ fn combine(
                 if history {
                     let time = timestamp(&episode["last_watched_at"])?
                         .ok_or("Missing watched timestamp. Sync stopped.")?;
+                    if let Some(plays) = number(&episode["plays"]) {
+                        remote.plays.insert(key, plays);
+                    }
                     m.watched_at = m.watched_at.max(Some(time))
                 } else {
+                    if let Some(at) = timestamp(&episode["collected_at"])? {
+                        remote.collected_at.insert(key, at);
+                    }
                     m.downloaded = true;
                 }
             }
@@ -387,9 +399,15 @@ fn combine(
     Ok(())
 }
 
+pub(crate) type Snapshot = BTreeMap<u64, Remote>;
+#[cfg(test)]
 pub async fn preview(api: &Api, library: Library) -> Outcome<Review> {
-    let initial = library.shows.len();
-    let mut review = Review::new(library);
+    let mut issues = vec![];
+    let remote = snapshot(api, &mut issues).await?;
+    merge_snapshot(api, library, &remote, issues).await
+}
+
+pub(crate) async fn snapshot(api: &Api, issues: &mut Vec<String>) -> Outcome<Snapshot> {
     let mut remote = BTreeMap::new();
     // A TVDB mapping can be absent from just one of the two Trakt lists.
     // Resolve each show once so the other list's marks aren't re-uploaded.
@@ -406,20 +424,20 @@ pub async fn preview(api: &Api, library: Library) -> Outcome<Review> {
             return Err("Conflicting TVDB IDs. Sync stopped.".into());
         }
     }
-    combine(
-        watched,
-        &tvdb_by_trakt,
-        true,
-        &mut remote,
-        &mut review.issues,
-    )?;
-    combine(
-        collection,
-        &tvdb_by_trakt,
-        false,
-        &mut remote,
-        &mut review.issues,
-    )?;
+    combine(watched, &tvdb_by_trakt, true, &mut remote, issues)?;
+    combine(collection, &tvdb_by_trakt, false, &mut remote, issues)?;
+    Ok(remote)
+}
+
+pub(crate) async fn merge_snapshot(
+    api: &Api,
+    library: Library,
+    remote: &Snapshot,
+    issues: Vec<String>,
+) -> Outcome<Review> {
+    let initial = library.shows.len();
+    let mut review = Review::new(library);
+    review.issues = issues;
     let mut changes = 0;
     for show in &review.library.shows {
         if review.library.tvdb.contains_key(&show.id) || show.id >= TRAKT_BASE {
@@ -433,7 +451,7 @@ pub async fn preview(api: &Api, library: Library) -> Outcome<Review> {
             review.issues.push(format!("{} · no TVDB ID", show.name));
         }
     }
-    for (tvdb, r) in &remote {
+    for (tvdb, r) in remote {
         let cached = review
             .library
             .tvdb
@@ -547,7 +565,7 @@ pub async fn trakt_show(api: &Api, tid: u64, title: &str) -> Outcome<Show> {
             let Some(eid) = number(&ep["ids"]["trakt"]) else {
                 continue;
             };
-            episodes.push(airlume_core::Episode {
+            episodes.push(tv_time_core::Episode {
                 id: eid,
                 title: ep["title"]
                     .as_str()

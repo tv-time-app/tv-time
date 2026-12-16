@@ -1,15 +1,15 @@
-use airlume_core::{Episode, Library, Show};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, RequestBuilder, StatusCode};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
+use tv_time_core::{Episode, Library, Show};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct ExternalIds {
     thetvdb: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Hit {
     externals: Option<ExternalIds>,
     image: Option<Poster>,
@@ -21,6 +21,37 @@ pub struct Hit {
 }
 
 impl Hit {
+    // Keep provider namespaces distinct. A TVDB mapping lets discovery
+    // recognize a series already added through the other provider.
+    pub(crate) fn from_trakt(show: &serde_json::Value) -> Option<Self> {
+        let base = crate::migration::TRAKT_BASE;
+        let tid = show["ids"]["trakt"]
+            .as_u64()
+            .filter(|n| (1..base).contains(n))?;
+        let title = show["title"].as_str()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        let tvdb = show["ids"]["tvdb"]
+            .as_u64()
+            .filter(|n| (1..base).contains(n));
+        let poster = show["images"]["poster"][0]
+            .as_str()
+            .map(|path| format!("https://{}", path.trim_start_matches("https://")))
+            .filter(|s| trusted_image(s));
+        Some(Self {
+            externals: Some(ExternalIds { thetvdb: tvdb }),
+            image: poster.map(|medium| Poster {
+                medium: Some(medium),
+            }),
+            id: base + tid,
+            name: title.to_owned(),
+            premiered: show["year"].as_u64().map(|v| v.to_string()),
+            language: show["language"].as_str().map(str::to_owned),
+            status: show["status"].as_str().map(str::to_owned),
+        })
+    }
+
     pub fn tvdb(&self) -> Option<u64> {
         self.externals.as_ref()?.thetvdb.filter(|v| *v != 0)
     }
@@ -80,7 +111,7 @@ impl From<Listing> for Episode {
 
 pub fn client() -> Result<Client, String> {
     Client::builder()
-        .user_agent(concat!("Airlume/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("TVTime/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(18))
         .pool_max_idle_per_host(1)
         // Only the TVDB lookup endpoint needs redirects. In particular, a URL
@@ -155,7 +186,7 @@ mod tests {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Poster {
     medium: Option<String>,
 }
@@ -250,6 +281,8 @@ pub(crate) fn trusted_image(url: &str) -> bool {
     .any(|prefix| parsed.as_str().starts_with(prefix))
 }
 
+pub(crate) const IMAGE_LIMIT: usize = 10_000_000;
+
 pub async fn picture(client: Client, url: String) -> Option<Vec<u8>> {
     if !trusted_image(&url) {
         return None;
@@ -262,7 +295,7 @@ pub async fn picture(client: Client, url: String) -> Option<Vec<u8>> {
     }
     let mut bytes = vec![];
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 10_000_000 {
+        if bytes.len() + chunk.len() > IMAGE_LIMIT {
             return None;
         }
         bytes.extend_from_slice(&chunk);
@@ -272,8 +305,8 @@ pub async fn picture(client: Client, url: String) -> Option<Vec<u8>> {
         .ok()?
 }
 
-// Iced infers a file's codec from the cache extension. WebP and PNG bytes
-// must therefore be converted before they are stored as .jpg.
+// Validate pixel limits and decode before caching. Keep original JPEG bytes
+// intact. Other supported providers are normalized to color JPEG.
 fn as_jpeg(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
@@ -283,10 +316,10 @@ fn as_jpeg(bytes: Vec<u8>) -> Option<Vec<u8>> {
     if w.max(h) > 8192 || w.min(h) == 0 || u64::from(w) * u64::from(h) > 16_000_000 {
         return None;
     }
+    let image = image::load_from_memory_with_format(&bytes, format).ok()?;
     if format == image::ImageFormat::Jpeg {
         return Some(bytes);
     }
-    let image = image::load_from_memory_with_format(&bytes, format).ok()?;
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
         .encode_image(&image.into_rgb8())
@@ -309,6 +342,31 @@ mod image_tests {
             image::guess_format(&bytes).unwrap(),
             image::ImageFormat::Jpeg
         );
+    }
+    #[test]
+    fn original_jpeg_bytes_and_provider_colors_are_preserved() {
+        use image::{ImageFormat, Rgb, RgbImage};
+        let img = RgbImage::from_fn(32, 16, |x, _| {
+            if x < 16 {
+                Rgb([255, 220, 0])
+            } else {
+                Rgb([5, 0, 215])
+            }
+        });
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            let mut source = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut source, format).unwrap();
+            let encoded = as_jpeg(source.get_ref().clone()).unwrap();
+            if format == ImageFormat::Jpeg {
+                assert_eq!(&encoded, source.get_ref());
+            }
+            let decoded = image::load_from_memory_with_format(&encoded, ImageFormat::Jpeg)
+                .unwrap()
+                .to_rgb8();
+            assert_eq!(decoded.dimensions(), (32, 16));
+            assert!(decoded[(31, 0)][2] > 175 && decoded[(31, 0)][0] < 30);
+            assert!(decoded[(0, 0)][0] > decoded[(31, 0)][0] + 100);
+        }
     }
     #[test]
     fn untrusted_artwork_links_are_rejected() {

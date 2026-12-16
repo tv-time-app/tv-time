@@ -1,0 +1,304 @@
+//! No shared client, cookies, tracker credentials, provider scripts, redirects
+//! or mirror rotation. A page can reference only its own origin, except for
+//! the legacy external cache where the path itself must bind an info hash.
+use super::{Engine, Input, Outcome, Url};
+use reqwest::{Client, Response, redirect::Policy};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+const HTML_LIMIT: usize = 4 * 1024 * 1024;
+const FILE_LIMIT: usize = 16 * 1024 * 1024;
+const BAD_LINK: &str = "The source returned an unsupported or unsafe link.";
+const BAD_HASH: &str = "Torrent metadata does not match the selected result.";
+
+fn permitted_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_documentation()
+                && !matches!(
+                    ip.octets(),
+                    [0 | 224..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        // Only globally routable unicast. Exclude special-use, documentation,
+        // transition and IPv4-mapped networks rather than trusting a hostname.
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            (0x2000..0x4000).contains(&a)
+                && !matches!(
+                    (a, b),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
+fn cache_hash(url: &Url) -> Option<&str> {
+    if !matches!(url.host_str(), Some("itorrents.org" | "itorrents.net")) {
+        return None;
+    }
+    let hash = url
+        .path()
+        .strip_prefix("/torrent/")?
+        .strip_suffix(".torrent")?;
+    (hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit())).then_some(hash)
+}
+pub(super) fn allowed(engine: Engine, url: &Url, file: bool) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.as_str().len() > 4096
+        || engine == Engine::Torznab
+    {
+        return false;
+    }
+    if file && cache_hash(url).is_some() {
+        return url.query().is_none();
+    }
+    engine
+        .base()
+        .is_ok_and(|base| base.origin() == url.origin())
+        && (!file || url.path().to_ascii_lowercase().ends_with(".torrent"))
+}
+
+/// Resolve relative HTML links without trusting a provider-supplied <base>.
+/// Only the historical HTTP cache link may be upgraded, never requested over HTTP.
+pub(super) fn link(engine: Engine, base: &Url, raw: &str, file: bool) -> Option<String> {
+    if raw.trim().is_empty() || raw.contains('\\') || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let mut url = base.join(raw.trim()).ok()?;
+    if file && cache_hash(&url).is_some() {
+        if url.scheme() == "http" {
+            url.set_scheme("https").ok()?
+        }
+        // A cache lookup needs exactly the hash. In particular never pass
+        // search titles, user tokens, or redirect parameters to this host.
+        url.set_query(None);
+    }
+    allowed(engine, &url, file).then(|| url.to_string())
+}
+
+async fn request(engine: Engine, url: &Url, file: bool) -> Outcome<Response> {
+    let host = url.domain().ok_or(BAD_LINK)?;
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(Duration::from_secs(6), tokio::net::lookup_host((host, 443)))
+            .await
+            .map_err(|_| "Source address lookup timed out.")?
+            .map_err(|_| format!("{engine} address is unavailable."))?
+            .collect();
+    if addrs.is_empty() || addrs.iter().any(|a| !permitted_ip(a.ip())) {
+        return Err(BAD_LINK.into());
+    }
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(Policy::none())
+        .resolve_to_addrs(host, &addrs)
+        .user_agent(concat!(
+            env!("CARGO_PKG_NAME"),
+            "/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| "Could not start secure search.")?;
+    client
+        .get(url.clone())
+        .header(
+            reqwest::header::ACCEPT,
+            if file {
+                "application/x-bittorrent, application/octet-stream"
+            } else {
+                "text/html"
+            },
+        )
+        .send()
+        .await
+        .map_err(|_| format!("Could not contact {host}."))
+}
+
+async fn read(mut res: Response, limit: usize) -> Outcome<Vec<u8>> {
+    if res.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "Source returned HTTP {}. Try another source.",
+            res.status()
+        ));
+    }
+    if res.content_length().is_some_and(|n| n > limit as u64) {
+        return Err("Source response too large.".into());
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|_| "Incomplete source response.")?
+    {
+        if chunk.len() > limit - buf.len() {
+            return Err("Source response too large.".into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Tests supply synthetic pages and metainfo at this boundary. Link
+/// validation and file verification run identically for both transports.
+pub(super) trait Fetch {
+    async fn get(&self, engine: Engine, url: &Url, file: bool) -> Outcome<Vec<u8>>;
+}
+pub(super) struct Public;
+impl Fetch for Public {
+    async fn get(&self, engine: Engine, url: &Url, file: bool) -> Outcome<Vec<u8>> {
+        let res = request(engine, url, file).await?;
+        read(res, if file { FILE_LIMIT } else { HTML_LIMIT }).await
+    }
+}
+pub(super) async fn html(fetch: &impl Fetch, engine: Engine, url: &Url) -> Outcome<String> {
+    if !allowed(engine, url, false) {
+        return Err(BAD_LINK.into());
+    }
+    String::from_utf8(fetch.get(engine, url, false).await?)
+        .map_err(|_| "Unsupported source encoding.".into())
+}
+
+fn verify(data: Vec<u8>, expected: Option<&str>) -> Outcome<Input> {
+    if data.len() > FILE_LIMIT {
+        return Err("Torrent metadata exceeds 16 MiB.".into());
+    }
+    super::metainfo::valid(&data).ok_or("The source did not return valid torrent metadata.")?;
+    let input = Input::File(data);
+    let hash = input.hash()?;
+    if expected.is_some_and(|e| !e.eq_ignore_ascii_case(&hash)) {
+        return Err(BAD_HASH.into());
+    }
+    Ok(input)
+}
+pub(super) async fn file(
+    fetch: &impl Fetch,
+    engine: Engine,
+    url: &Url,
+    expected: Option<&str>,
+) -> Outcome<Input> {
+    if !allowed(engine, url, true) {
+        return Err(BAD_LINK.into());
+    }
+    let cached = cache_hash(url);
+    if let (Some(c), Some(e)) = (cached, expected)
+        && !e.eq_ignore_ascii_case(c)
+    {
+        return Err(BAD_HASH.into());
+    }
+    verify(fetch.get(engine, url, true).await?, expected.or(cached))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_networks_and_unsafe_links_fail_closed() {
+        for addr in [
+            "127.0.0.1",
+            "192.168.1.2",
+            "169.254.169.254",
+            "0.0.0.0",
+            "198.19.0.1",
+            "100.65.0.1",
+            "203.0.113.1",
+            "239.1.2.3",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "2002:7f00:1::",
+            "2001:db8::7",
+        ] {
+            assert!(!permitted_ip(addr.parse().unwrap()), "{addr}");
+        }
+        for addr in ["1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(permitted_ip(addr.parse().unwrap()))
+        }
+        let base = Engine::Nyaa.base().unwrap();
+        for link_url in [
+            "file:///bad.torrent",
+            "http://nyaa.si/x.torrent",
+            "//127.0.0.1/y.torrent",
+            "//nyaa.si@localhost/x.torrent",
+            "//a:b@nyaa.si/f.torrent",
+            "https://nyaa.si:9090/u.torrent",
+            "/a.torrent#x",
+            "/a.exe",
+            "//itorrents.org/torrent/bad.torrent",
+        ] {
+            assert!(
+                link(Engine::Nyaa, &base, link_url, true).is_none(),
+                "{link_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_valid_bencoded_data_with_matching_info_hash_is_accepted() {
+        let bytes =
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee"
+                .to_vec();
+        let hash = Input::File(bytes.clone()).hash().unwrap();
+        assert!(verify(bytes.clone(), Some(&hash)).is_ok());
+        assert!(verify(bytes, Some(&"a".repeat(40))).is_err());
+        assert!(verify(b"<html>unavailable</html>".to_vec(), None).is_err());
+        assert!(verify(vec![0; FILE_LIMIT + 1], None).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_reader_refuses_redirects_incomplete_and_oversized_payloads() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let server = MockServer::start().await;
+        for (route, reply) in [
+            (
+                "/good",
+                ResponseTemplate::new(200).set_body_bytes(b"data".to_vec()),
+            ),
+            (
+                "/overflow",
+                ResponseTemplate::new(200).set_body_bytes(b"oversized".to_vec()),
+            ),
+            (
+                "/redirect",
+                ResponseTemplate::new(302).insert_header("location", "/good"),
+            ),
+            (
+                "/partial",
+                ResponseTemplate::new(206).set_body_bytes(b"part".to_vec()),
+            ),
+            ("/missing", ResponseTemplate::new(404)),
+        ] {
+            Mock::given(path(route))
+                .respond_with(reply)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()
+            .unwrap();
+        let get = |path: &str| client.get(format!("{}{path}", server.uri())).send();
+        assert_eq!(read(get("/good").await.unwrap(), 4).await.unwrap(), b"data");
+        for route in ["/overflow", "/redirect", "/partial", "/missing"] {
+            assert!(read(get(route).await.unwrap(), 4).await.is_err());
+        }
+    }
+}

@@ -27,7 +27,7 @@ impl Frequency {
             Self::Weekly => "%G-W%V",
             Self::Monthly => "%Y-%m",
         };
-        Some(format!("Airlume-{}.json", date.format(pattern)))
+        Some(format!("TV Time-{}.json", date.format(pattern)))
     }
 }
 #[derive(Default)]
@@ -117,11 +117,11 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
         assert_eq!(
             Frequency::Weekly.filename(date).unwrap(),
-            "Airlume-2026-W53.json"
+            "TV Time-2026-W53.json"
         );
         assert_eq!(
             Frequency::Monthly.filename(date).unwrap(),
-            "Airlume-2027-01.json"
+            "TV Time-2027-01.json"
         );
         assert!(Frequency::Off.filename(date).is_none());
         let root = tempfile::tempdir().unwrap();

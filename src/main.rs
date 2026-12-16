@@ -1,10 +1,20 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod appearance;
 mod artwork;
+mod charts;
+mod desktop;
+mod locale;
+mod media;
+mod metadata;
+mod reconcile;
+mod rules;
+use appearance::{Appearance, Change, DisplayPrefs, Order};
 mod backups;
 
 mod indexer;
 mod integrations;
 mod migration;
+mod sources;
 mod trakt;
 mod transfers;
 
@@ -12,11 +22,11 @@ mod provider;
 mod store;
 mod view;
 
-use airlume_core::{Library, Show, Toggle};
 use chrono::{Datelike, Local, Months, NaiveDate, Utc};
 use iced::{Size, Subscription, Task, keyboard, widget::operation};
 use provider::Hit;
 use store::Store;
+use tv_time_core::{Library, Show, Toggle};
 
 fn main() -> iced::Result {
     iced::application(App::boot, App::update, App::view)
@@ -25,15 +35,26 @@ fn main() -> iced::Result {
         .font(view::GEIST_BOLD)
         .font(view::GEIST_SEMIBOLD)
         .font(view::MONO_FONT)
-        .title("Airlume")
+        .title("TV Time")
         .theme(view::theme)
+        .scale_factor(App::desktop_scale)
         .window(iced::window::Settings {
             size: Size::new(1280., 860.),
+            exit_on_close_request: false,
+            // Keep native window controls, including full screen and tiling.
+            #[cfg(target_os = "macos")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                title_hidden: true,
+                titlebar_transparent: true,
+                fullsize_content_view: true,
+            },
             min_size: Some(Size::new(820., 590.)),
             ..Default::default()
         })
         .subscription(|_| {
             Subscription::batch([
+                desktop::subscription(),
+                iced::system::theme_changes().map(Msg::SystemMode),
                 iced::time::every(std::time::Duration::from_secs(60)).map(|_| Msg::Tick),
                 iced::time::every(std::time::Duration::from_secs(10))
                     .map(|_| integrations::msg(integrations::Event::Poll)),
@@ -49,13 +70,53 @@ enum Page {
     Schedule,
     Library,
     Discover,
-    Settings,
-    Connections,
     Transfers,
+    Media,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum WatchFilter {
+    #[default]
+    All,
+    Unwatched,
+    Watched,
+}
+
+impl WatchFilter {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Unwatched,
+            Self::Unwatched => Self::Watched,
+            Self::Watched => Self::All,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All shows",
+            Self::Unwatched => "Unwatched",
+            Self::Watched => "Watched",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 enum Msg {
+    TitlePress(bool),
+    DragWindow,
+    ZoomWindow,
+    Display(Change),
+    SystemMode(iced::theme::Mode),
+    Desktop(Box<desktop::Event>),
+    Metadata(Box<metadata::Event>),
+    Media(Box<media::Event>),
+    SwitchWeek,
+    ExpandShow,
+    Chart(charts::Event),
+    DownloadSeason(u64, Option<u32>),
+    Setting(view::Section),
+    DismissSettings,
+    MarkSeason(u64, Option<u32>),
+    ShowSpecials(u64, Option<bool>),
     Go(Page),
     Service(Box<integrations::Event>),
     Month(i8),
@@ -66,6 +127,8 @@ enum Msg {
     ChooseMonth,
     BrowseYear(i32),
     Filter(String),
+    WatchFilter(WatchFilter),
+    ClearFilters,
     Monday(bool),
     ArtworkEnabled(bool),
     Season(Option<u32>),
@@ -74,6 +137,7 @@ enum Msg {
     Pick(NaiveDate),
     Poster(u64, u64, Option<Vec<u8>>),
     Redraw,
+    Backdrop(u64, Option<u64>),
     MorePosters,
     BackupFrequency(backups::Frequency),
     BackupDone(Result<(), String>),
@@ -97,6 +161,20 @@ enum Msg {
 }
 
 struct App {
+    title_pressed: bool,
+    charts: charts::Charts,
+    desktop: desktop::Desktop,
+    media: media::Media,
+    metadata: metadata::Metadata,
+    display: DisplayPrefs,
+    system_mode: iced::theme::Mode,
+    week: Option<NaiveDate>,
+    expanded_show: bool,
+    settings: Option<view::Section>,
+    backdrop: Option<u64>,
+    backdrop_epoch: u64,
+    backdrop_attempt: Option<std::time::Instant>,
+    rotation: usize,
     backups: backups::Backups,
     services: integrations::Services,
     store: Option<Store>,
@@ -106,6 +184,7 @@ struct App {
     start: NaiveDate,
     today: NaiveDate,
     day: Option<NaiveDate>,
+    loading_posters: std::collections::HashSet<u64>,
     posters: std::collections::HashMap<u64, iced::widget::image::Handle>,
     backlog: bool,
     query: String,
@@ -120,6 +199,7 @@ struct App {
     month_picker: Option<i32>,
     poster_limit: usize,
     filter: String,
+    watch_filter: WatchFilter,
     season: Option<u32>,
     unwatched: bool,
 }
@@ -127,16 +207,64 @@ struct App {
 impl App {
     fn boot() -> (Self, Task<Msg>) {
         let mut app = Self::with_store(Store::open());
-        let job = Task::batch([app.featured_art(), app.scheduled_copy()]);
+        let job = Task::batch([
+            iced::system::theme().map(Msg::SystemMode),
+            app.featured_art(),
+            app.scheduled_copy(),
+            app.metadata_event(metadata::Event::Tick),
+        ]);
         (app, job)
     }
+    // Future releases must not make a caught-up show look unwatched.
+    fn aired_progress(&self, show: &Show, now: chrono::DateTime<Utc>) -> (usize, usize) {
+        let specials = self.library.includes_specials(show.id);
+        let mut seen = 0;
+        let mut total = 0;
+        for ep in &show.episodes {
+            if (specials || !ep.special) && ep.airs.is_some_and(|air| air <= now) {
+                total += 1;
+                seen += usize::from(ep.marks.watched_at.is_some());
+            }
+        }
+        (seen, total)
+    }
     fn visible_shows(&self) -> Vec<&Show> {
+        let now = Utc::now();
         let filter = self.filter.trim().to_lowercase();
-        self.library
+        let mut shows: Vec<_> = self
+            .library
             .shows
             .iter()
             .filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter))
-            .collect()
+            .filter(|s| match self.watch_filter {
+                WatchFilter::All => true,
+                WatchFilter::Unwatched => {
+                    let (seen, total) = self.aired_progress(s, now);
+                    seen < total
+                }
+                WatchFilter::Watched => {
+                    let (seen, total) = self.aired_progress(s, now);
+                    total > 0 && seen == total
+                }
+            })
+            .collect();
+        match self.display.sort {
+            Order::Name => {}
+            Order::Recent => shows.sort_by_cached_key(|s| {
+                std::cmp::Reverse(s.episodes.iter().filter_map(|e| e.marks.watched_at).max())
+            }),
+            order => {
+                shows.sort_by_cached_key(|s| {
+                    let (seen, total) = self.aired_progress(s, now);
+                    std::cmp::Reverse(if order == Order::Remaining {
+                        total - seen
+                    } else {
+                        seen * 10000 / total.max(1)
+                    })
+                });
+            }
+        }
+        shows
     }
     fn cover(&self, id: u64, backdrop: bool) -> Task<Msg> {
         let (Ok(client), Some(store)) = (&self.client, &self.store) else {
@@ -152,7 +280,7 @@ impl App {
                 id,
                 self.library.tvdb.get(&id).copied(),
                 self.library.artwork.get(&id).cloned(),
-                backdrop,
+                backdrop && self.display.intensity > 0,
             ),
             |_| Msg::Redraw,
         )
@@ -166,14 +294,74 @@ impl App {
                 .map(|s| self.cover(s.id, false)),
         )
     }
-    fn featured_art(&self) -> Task<Msg> {
-        if self.window.width < 1100. || self.library.hide_art {
+    fn featured_art(&mut self) -> Task<Msg> {
+        if self.library.hide_art
+            || self.display.intensity == 0
+            || self.library.shows.is_empty()
+            || self
+                .backdrop_attempt
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(45))
+        {
             return Task::none();
         }
-        self.upcoming()
-            .first()
-            .map(|(s, _)| self.cover(s.id, true))
-            .unwrap_or_default()
+        let (Some(store), Ok(client)) = (&self.store, &self.client) else {
+            return Task::none();
+        };
+        let client = client.clone();
+        let dir = store.dir.clone();
+        let mut unique = std::collections::HashSet::new();
+        let ids: Vec<_> = self
+            .library
+            .days::<62, _>(self.today, &Local)
+            .into_iter()
+            .flatten()
+            .filter(|(_, e)| e.marks.watched_at.is_none())
+            .map(|(s, _)| s.id)
+            .chain(
+                self.library
+                    .shows
+                    .iter()
+                    .map(|s| s.id)
+                    .filter(|id| !self.library.hidden.contains(id)),
+            )
+            .filter(|id| unique.insert(*id))
+            .collect();
+        if ids.is_empty() {
+            self.backdrop = None;
+            return Task::none();
+        }
+        let start = (self.rotation / 5) % ids.len();
+        let choices: Vec<_> = ids
+            .iter()
+            .cycle()
+            .skip(start)
+            .take(ids.len().min(4))
+            .map(|&id| {
+                (
+                    id,
+                    self.library.tvdb.get(&id).copied(),
+                    self.library.artwork.get(&id).cloned(),
+                )
+            })
+            .collect();
+        self.backdrop_epoch += 1;
+        let epoch = self.backdrop_epoch;
+        self.backdrop_attempt = Some(std::time::Instant::now());
+        Task::perform(
+            async move {
+                for (id, tvdb, art) in choices {
+                    let cached = dir.join(format!("backdrop-{id}.jpg"));
+                    if !cached.is_file() {
+                        artwork::load(client.clone(), dir.clone(), id, tvdb, art, true).await;
+                    }
+                    if cached.is_file() {
+                        return Some(id);
+                    }
+                }
+                None
+            },
+            move |id| Msg::Backdrop(epoch, id),
+        )
     }
     fn with_store(source: Result<(Store, Library), String>) -> Self {
         let (store, library, error) = match source {
@@ -183,7 +371,8 @@ impl App {
         let today = Local::now().date_naive();
         Self {
             services: integrations::Services {
-                client_id: std::env::var("AIRLUME_TRAKT_CLIENT_ID")
+                client_id: std::env::var("TV_TIME_TRAKT_CLIENT_ID")
+                    .or_else(|_| std::env::var("AIRLUME_TRAKT_CLIENT_ID"))
                     .ok()
                     .or_else(|| {
                         store.as_ref().and_then(|s| {
@@ -195,12 +384,27 @@ impl App {
                     .to_owned(),
                 ..Default::default()
             },
+            title_pressed: false,
+            desktop: desktop::Desktop::load(store.as_ref()),
+            media: Default::default(),
+            charts: Default::default(),
+            metadata: metadata::Metadata::load(store.as_ref()),
+            display: DisplayPrefs::load(store.as_ref()),
+            system_mode: iced::theme::Mode::None,
+            week: None,
+            expanded_show: false,
+            settings: Default::default(),
+            backdrop: None,
+            backdrop_epoch: 0,
+            backdrop_attempt: None,
+            rotation: 0,
             backups: backups::Backups::load(store.as_ref()),
             store,
             library,
             error,
             today,
             start: today.with_day(1).unwrap(),
+            loading_posters: Default::default(),
             posters: Default::default(),
             backlog: false,
             client: provider::client(),
@@ -217,6 +421,7 @@ impl App {
             month_picker: None,
             poster_limit: 30,
             filter: String::new(),
+            watch_filter: WatchFilter::All,
             season: None,
             unwatched: false,
         }
@@ -240,6 +445,7 @@ impl App {
 
     fn cancel(&mut self) {
         self.request += 1;
+        self.loading_posters.clear();
         self.pending = false;
         self.confirming = false;
         self.month_picker = None;
@@ -247,17 +453,111 @@ impl App {
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::TitlePress(pressed) => self.title_pressed = pressed,
+            Msg::DragWindow if std::mem::take(&mut self.title_pressed) => {
+                return iced::window::oldest()
+                    .then(|id| id.map(iced::window::drag).unwrap_or_default());
+            }
+            Msg::ZoomWindow => {
+                self.title_pressed = false;
+                return iced::window::oldest()
+                    .then(|id| id.map(iced::window::toggle_maximize).unwrap_or_default());
+            }
+            Msg::Chart(e) => return self.chart_event(e),
             Msg::Service(e) => return self.service(*e),
-            Msg::Resize(size) => {
-                let reveal = self.window.width < 1100. && size.width >= 1100.;
-                self.window = size;
-                if reveal {
+            Msg::Resize(size) => return self.desktop_resize(size),
+            Msg::Desktop(e) => return self.desktop_event(*e),
+            Msg::Media(e) => return self.media_event(*e),
+            Msg::Metadata(e) => return self.metadata_event(*e),
+            Msg::Display(change) => {
+                self.change_display(change);
+                if matches!(change, Change::Intensity(_))
+                    && self.display.intensity > 0
+                    && self.backdrop.is_none()
+                {
                     return self.featured_art();
                 }
+                if matches!(change, Change::Sort(_)) {
+                    return self.gallery_art(0);
+                }
+            }
+            Msg::SystemMode(mode) => self.system_mode = mode,
+            Msg::Setting(section) => {
+                self.title_pressed = false;
+                self.settings = Some(section);
+                // Clear focus from search and password fields beneath the sheet.
+                return Task::batch([
+                    operation::focus("settings-modal"),
+                    operation::snap_to("settings-body", operation::RelativeOffset::START),
+                ]);
+            }
+            Msg::DismissSettings => {
+                self.settings = None;
+            }
+            Msg::ExpandShow => self.expanded_show = !self.expanded_show,
+            Msg::ShowSpecials(id, value) => {
+                self.commit(|l| {
+                    if let Some(v) = value {
+                        l.specials_by_show.insert(id, v);
+                    } else {
+                        l.specials_by_show.remove(&id);
+                    }
+                });
+            }
+            Msg::MarkSeason(id, season) | Msg::DownloadSeason(id, season) => {
+                let download = matches!(msg, Msg::DownloadSeason(..));
+                let now = Utc::now();
+                self.commit(|l| {
+                    let specials = l.includes_specials(id);
+                    if let Some(show) = l.shows.iter_mut().find(|s| s.id == id) {
+                        for ep in &mut show.episodes {
+                            if season.is_none_or(|n| n == ep.season)
+                                && (!ep.special || specials)
+                                && ep.airs.is_some_and(|t| t <= now)
+                            {
+                                if download {
+                                    ep.marks.downloaded = true
+                                } else if ep.marks.watched_at.is_none() {
+                                    ep.marks.toggle(Toggle::Watched, l.paired, now);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            Msg::SwitchWeek => {
+                let anchor = self.day.unwrap_or_else(|| {
+                    if self.start == self.today.with_day(1).unwrap() {
+                        self.today
+                    } else {
+                        self.start
+                    }
+                });
+                self.week = if self.week.is_some() {
+                    None
+                } else {
+                    Some(anchor)
+                };
+                self.start = anchor.with_day(1).unwrap();
+                return self.update(Msg::Go(Page::Schedule));
             }
             Msg::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use keyboard::{Key, key::Named};
+                if self.settings.is_some() {
+                    return if key.as_ref() == Key::Named(Named::Escape) {
+                        self.update(Msg::DismissSettings)
+                    } else {
+                        Task::none()
+                    };
+                }
                 let next = match key.as_ref() {
+                    Key::Character(",") if modifiers.command() => Msg::Setting(view::Section::Home),
+                    Key::Named(Named::Escape) if self.charts.visible => {
+                        Msg::Chart(charts::Event::Back)
+                    }
+                    Key::Named(Named::Escape) if self.page == Page::Media => {
+                        Msg::Media(Box::new(media::Event::Back))
+                    }
                     Key::Named(Named::Escape) if self.confirming => Msg::Confirm(false),
                     Key::Named(Named::Escape)
                         if self.day.is_some()
@@ -298,7 +598,16 @@ impl App {
                     && let Some(date) = NaiveDate::from_ymd_opt(year, m, 1)
                 {
                     self.start = date;
+                    self.week = None;
                 }
+            }
+            Msg::WatchFilter(filter) => {
+                self.watch_filter = filter;
+                return self.update(Msg::Filter(self.filter.clone()));
+            }
+            Msg::ClearFilters => {
+                self.watch_filter = WatchFilter::All;
+                return self.update(Msg::Filter(String::new()));
             }
             Msg::Filter(value) => {
                 self.selection = None;
@@ -315,14 +624,28 @@ impl App {
             }
             Msg::ArtworkEnabled(v) => {
                 self.commit(|l| l.hide_art = !v);
+                self.backdrop_epoch += 1;
+                self.backdrop_attempt = None;
                 if v {
-                    return self.featured_art();
+                    let mut jobs = vec![self.featured_art()];
+                    if self.page == Page::Library {
+                        jobs.push(self.gallery_art(0));
+                    }
+                    if self.page == Page::Discover
+                        && let Some(hits) = self.results.take()
+                    {
+                        jobs.push(self.update(Msg::Results(self.request, Ok(hits))));
+                    }
+                    return Task::batch(jobs);
                 }
             }
             Msg::Season(s) => {
                 self.season = s;
                 self.limit = 60;
-                return operation::snap_to("episodes", operation::RelativeOffset::START);
+                return Task::batch([
+                    self.metadata_event(metadata::Event::Episodes),
+                    operation::snap_to("episodes", operation::RelativeOffset::START),
+                ]);
             }
             Msg::Unwatched(v) => {
                 self.unwatched = v;
@@ -331,19 +654,21 @@ impl App {
             Msg::MarkDay(day) => {
                 let now = Utc::now();
                 self.commit(|l| {
-                    for ep in l
-                        .shows
-                        .iter_mut()
-                        .filter(|s| !l.hidden.contains(&s.id))
-                        .flat_map(|s| &mut s.episodes)
-                    {
-                        if (!ep.special || l.specials)
-                            && ep.marks.watched_at.is_none()
-                            && ep.airs.is_some_and(|t| {
-                                t <= now && t.with_timezone(&Local).date_naive() == day
-                            })
-                        {
-                            ep.marks.toggle(Toggle::Watched, l.paired, now);
+                    for show in l.shows.iter_mut().filter(|s| !l.hidden.contains(&s.id)) {
+                        let specials = l
+                            .specials_by_show
+                            .get(&show.id)
+                            .copied()
+                            .unwrap_or(l.specials);
+                        for ep in &mut show.episodes {
+                            if (!ep.special || specials)
+                                && ep.marks.watched_at.is_none()
+                                && ep.airs.is_some_and(|t| {
+                                    t <= now && t.with_timezone(&Local).date_naive() == day
+                                })
+                            {
+                                ep.marks.toggle(Toggle::Watched, l.paired, now);
+                            }
                         }
                     }
                 });
@@ -353,7 +678,9 @@ impl App {
                     self.services.leave_transfers();
                 }
                 self.cancel();
+                self.charts.visible = false;
                 self.page = page;
+                self.settings = Default::default();
                 self.selection = None;
                 self.day = None;
                 self.error = None;
@@ -363,6 +690,7 @@ impl App {
                     && self.results.is_none()
                     && let Ok(client) = &self.client
                 {
+                    self.metadata.trending = false;
                     self.pending = true;
                     let token = self.request;
                     return Task::batch([
@@ -397,22 +725,57 @@ impl App {
             Msg::BackupDone(result) => self.backups.finish(result),
             Msg::Tick => {
                 let now = Local::now().date_naive();
-                if self.start == self.today.with_day(1).unwrap() && self.day.is_none() {
+                if self.week.is_none()
+                    && self.start == self.today.with_day(1).unwrap()
+                    && self.day.is_none()
+                {
                     self.start = now.with_day(1).unwrap();
                 }
                 self.today = now;
+                let mut art = Task::none();
+                if self.display.rotate
+                    && self.page == Page::Schedule
+                    && !self.has_drawer()
+                    && !self.library.hide_art
+                {
+                    self.rotation = self.rotation.wrapping_add(1);
+                    if self.rotation.is_multiple_of(5) {
+                        art = self.featured_art();
+                    }
+                }
                 return Task::batch([
+                    art,
+                    self.desktop_event(desktop::Event::Tick),
+                    self.metadata_event(metadata::Event::Tick),
                     self.service(integrations::Event::Auto),
                     self.scheduled_copy(),
                 ]);
             }
             Msg::MonthHome => {
+                if self.week.is_some() {
+                    self.week = Some(self.today)
+                }
                 self.start = self.today.with_day(1).unwrap();
                 return self.update(Msg::Go(Page::Schedule));
             }
             Msg::Month(step) => {
                 self.cancel();
                 self.page = Page::Schedule;
+                if let Some(anchor) = self.week {
+                    let date = if step == 0 {
+                        self.today
+                    } else {
+                        anchor + chrono::TimeDelta::days(i64::from(step) * 7)
+                    };
+                    if (1..=9999).contains(&date.year()) {
+                        self.week = Some(date);
+                        self.start = date.with_day(1).unwrap();
+                    }
+                    self.day = None;
+                    self.selection = None;
+                    self.backlog = false;
+                    return Task::none();
+                }
                 self.start = match step {
                     0 => self.today.with_day(1).unwrap(),
                     1 if self.start.year() < 9999 || self.start.month() != 12 => {
@@ -434,6 +797,8 @@ impl App {
                 self.selection = None;
             }
             Msg::Backlog => {
+                self.settings = None;
+                self.charts.visible = false;
                 if self.page == Page::Transfers {
                     self.services.leave_transfers();
                 }
@@ -447,13 +812,20 @@ impl App {
                 self.cancel();
                 self.day = None;
                 self.selection = None;
-                if self.page == Page::Settings {
-                    self.page = Page::Schedule
-                }
             }
-            Msg::Poster(token, id, Some(bytes)) if token == self.request => {
-                self.posters
-                    .insert(id, iced::widget::image::Handle::from_bytes(bytes));
+            Msg::Backdrop(epoch, Some(id))
+                if epoch == self.backdrop_epoch
+                    && self.library.show(id).is_some()
+                    && !self.library.hidden.contains(&id) =>
+            {
+                self.backdrop = Some(id)
+            }
+            Msg::Poster(token, id, result) if token == self.request => {
+                self.loading_posters.remove(&id);
+                if let Some(bytes) = result {
+                    self.posters
+                        .insert(id, iced::widget::image::Handle::from_bytes(bytes));
+                }
             }
             Msg::MorePosters => {
                 let old = self.poster_limit;
@@ -463,6 +835,7 @@ impl App {
             Msg::Query(value) => {
                 self.cancel();
                 self.query = value;
+                self.metadata.trending = false;
                 self.results = None;
                 self.error = None;
                 if self.query.is_empty() {
@@ -497,13 +870,12 @@ impl App {
                             .filter(|_| !self.library.hide_art)
                             .filter_map(|h| {
                                 let id = h.id;
-                                Some(Task::perform(
-                                    provider::picture(
-                                        self.client.as_ref().ok()?.clone(),
-                                        h.poster()?,
-                                    ),
-                                    move |p| Msg::Poster(token, id, p),
-                                ))
+                                let poster = h.poster()?;
+                                let client = self.client.as_ref().ok()?.clone();
+                                self.loading_posters.insert(id);
+                                Some(Task::perform(provider::picture(client, poster), move |p| {
+                                    Msg::Poster(token, id, p)
+                                }))
                             })
                             .collect();
                         self.results = Some(hits);
@@ -564,20 +936,26 @@ impl App {
             Msg::Select(id) => {
                 self.cancel();
                 self.selection = Some(id);
+                self.expanded_show = false;
                 self.season = None;
                 self.unwatched = false;
                 if self.page == Page::Discover {
                     self.page = Page::Library;
                     self.filter.clear();
+                    self.watch_filter = WatchFilter::All;
                 }
                 self.day = None;
                 self.limit = 60;
                 return Task::batch([
                     self.cover(id, true),
+                    self.metadata_event(metadata::Event::Details(id)),
                     operation::snap_to("episodes", operation::RelativeOffset::START),
                 ]);
             }
-            Msg::More => self.limit += 60,
+            Msg::More => {
+                self.limit += 60;
+                return self.metadata_event(metadata::Event::Episodes);
+            }
             Msg::Confirm(v) => self.confirming = v,
             Msg::Remove(id) if self.confirming => {
                 self.cancel();
@@ -586,16 +964,25 @@ impl App {
                     l.tvdb.remove(&id);
                     l.artwork.remove(&id);
                     l.hidden.remove(&id);
+                    l.specials_by_show.remove(&id);
                     l.aliases.remove(&id);
                     l.transfers.retain(|_, v| v.0 != id);
                 }) {
                     if let Some(store) = &self.store {
-                        for key in ["poster", "backdrop"] {
+                        if let Err(error) = reconcile::forget(&store.dir, id) {
+                            self.error = Some(error);
+                        }
+                        for key in ["poster", "backdrop", "mono-poster", "mono-backdrop"] {
                             let _ = std::fs::remove_file(store.dir.join(format!("{key}-{id}.jpg")));
                         }
                     }
                     self.selection = None;
                     self.services.forget_show(id);
+                    if self.backdrop == Some(id) {
+                        self.backdrop = None;
+                        self.backdrop_attempt = None;
+                    }
+                    self.forget_media(id);
                     self.limit = 60;
                 }
             }
@@ -688,8 +1075,8 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
-    use airlume_core::Episode;
     use chrono::Days;
+    use tv_time_core::Episode;
     fn preview() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let app = App::with_store(Store::at(dir.path().into()));
@@ -734,7 +1121,7 @@ mod navigation_tests {
                     _ => Some(past),
                 },
                 special: id == 3,
-                marks: airlume_core::Marks {
+                marks: tv_time_core::Marks {
                     watched_at: (id == 4).then_some(past),
                     downloaded: false,
                 },
@@ -776,12 +1163,7 @@ mod navigation_tests {
         assert!(app.library.shows.is_empty() && app.error.is_none());
         for size in [Size::new(820., 590.), Size::new(1920., 1080.)] {
             let _ = app.update(Msg::Resize(size));
-            for page in [
-                Page::Library,
-                Page::Schedule,
-                Page::Settings,
-                Page::Discover,
-            ] {
+            for page in [Page::Library, Page::Schedule, Page::Discover] {
                 let _ = app.update(Msg::Go(page));
                 let _ = app.view();
             }

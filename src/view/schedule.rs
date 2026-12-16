@@ -1,368 +1,450 @@
+//! Month and week share one local-time projection and the same day inspector.
 use super::*;
 use iced::widget::column;
-const LINE: Color = color!(0xe8e6e3);
-fn series(id: u64) -> Color {
-    [color!(0x7461b0), color!(0x3d6696), LAGOON, color!(0xa46923)][id as usize % 4]
+
+struct Listing<'a> {
+    show: &'a Show,
+    first: &'a Episode,
+    count: usize,
+    watched: bool,
+    downloaded: bool,
 }
-fn event_slots(height: f32, error: bool) -> usize {
-    let cell = (height - 208. - if error { 58. } else { 0. }) / 6.;
-    ((cell - 38.) / 19.).clamp(1., 10.) as usize
+fn listings<'a>(entries: &[(&'a Show, &'a Episode)], group: bool) -> Vec<Listing<'a>> {
+    let mut out: Vec<Listing> = vec![];
+    let mut ids = std::collections::HashMap::<u64, usize>::new();
+    for &(show, e) in entries {
+        if group && let Some(&i) = ids.get(&show.id) {
+            let g = &mut out[i];
+            g.count += 1;
+            g.watched &= e.marks.watched_at.is_some();
+            g.downloaded &= e.marks.downloaded;
+        } else {
+            ids.insert(show.id, out.len());
+            out.push(Listing {
+                show,
+                first: e,
+                count: 1,
+                watched: e.marks.watched_at.is_some(),
+                downloaded: e.marks.downloaded,
+            });
+        }
+    }
+    out
+}
+fn week_origin(day: NaiveDate, monday: bool) -> NaiveDate {
+    let offset = if monday {
+        day.weekday().num_days_from_monday()
+    } else {
+        day.weekday().num_days_from_sunday()
+    };
+    day - Days::new(u64::from(offset))
+}
+fn event_slots(height: f32, weeks: usize, error: bool) -> usize {
+    let cell = (height - 166. - if error { 56. } else { 0. }) / weeks as f32;
+    ((cell - 35.) / 22.).clamp(1., 14.) as usize
 }
 impl App {
-    pub(crate) fn upcoming(&self) -> Vec<(&Show, &Episode)> {
-        let now = Local::now();
-        let days = self.library.days::<62, _>(self.today, &Local);
-        days.into_iter()
-            .flatten()
-            .filter(|(_, e)| {
-                e.marks.watched_at.is_none()
-                    && e.airs
-                        .is_some_and(|t| now.date_naive() != self.today || t >= now.to_utc())
-            })
-            .take(5)
-            .collect()
-    }
-    fn next_panel(&self) -> Ui<'_> {
-        let upcoming = self.upcoming();
-        let heading = row![
-            title("Up next").size(26),
-            space().width(Fill),
-            meta("LOCAL TIME")
-        ]
-        .height(44)
-        .align_y(Center);
-        let mut list = column![].width(Fill).spacing(20);
-        let scene = || {
-            svg(svg::Handle::from_memory(
-                include_bytes!("../../assets/afterglow.svg").as_slice(),
-            ))
-            .width(Fill)
-            .height(174)
-            .content_fit(ContentFit::Cover)
-        };
-        if let Some(&(show, ep)) = upcoming.first() {
-            let date = ep.airs.unwrap().with_timezone(&Local);
-            let time = if date.date_naive() == self.today {
-                format!("TODAY  /  {}", date.format("%H:%M"))
-            } else {
-                date.format("%b %-d  /  %H:%M").to_string().to_uppercase()
-            };
-            let banner: Ui = match self
-                .cached("backdrop", show.id)
-                .filter(|_| !self.library.hide_art)
-            {
-                Some(p) => image(p)
-                    .width(Fill)
-                    .height(174)
-                    .content_fit(ContentFit::Cover)
-                    .border_radius(iced::border::Radius::from(28).bottom(0))
-                    .into(),
-                None => scene().into(),
-            };
-            let ticket = column![
-                banner,
-                column![
-                    meta(time),
-                    title(&truncate(&show.name, 34)).size(25),
-                    note(format!("{}  ·  {}", ep.code(), truncate(&ep.title, 26)))
-                ]
-                .spacing(6)
-                .padding(20)
-            ];
-            list = list.push(
-                button(ticket)
-                    .width(Fill)
-                    .clip(true)
-                    .padding(0)
-                    .on_press(Msg::Pick(date.date_naive()))
-                    .style(|_, s| button::Style {
-                        border: iced::border::rounded(28),
-                        ..paint(CARD, INK, s)
-                    }),
-            );
-            if upcoming.len() > 1 {
-                list = list.push(title("Coming up").size(22));
-                let mut future = column![].padding([4, 14]);
-                for (index, (s, e)) in upcoming.iter().copied().skip(1).enumerate() {
-                    if index > 0 {
-                        future = future
-                            .push(container(space().width(Fill).height(1)).style(|_| bg(LINE)))
-                    }
-                    let local = e.airs.unwrap().with_timezone(&Local);
-                    let time = local
-                        .format(if local.date_naive() == self.today {
-                            "%H:%M"
-                        } else {
-                            "%b %-d"
-                        })
-                        .to_string();
-                    let bar = container(space().width(4).height(30))
-                        .style(move |_| bg(series(s.id)).border(iced::border::rounded(4)));
-                    let item = row![
-                        bar,
-                        column![
-                            text(truncate(&s.name, 22)).size(15).font(SEMIBOLD),
-                            meta(e.code())
-                        ]
-                        .spacing(3)
-                        .width(Fill),
-                        meta(time)
-                    ]
-                    .spacing(12)
-                    .align_y(Center)
-                    .height(68);
-                    future = future.push(
-                        button(item)
-                            .padding([0, 5])
-                            .on_press(Msg::Pick(local.date_naive()))
-                            .style(|_, s| button::Style {
-                                border: iced::border::rounded(14),
-                                ..paint(CLEAR, INK, s)
-                            }),
-                    )
-                }
-                list = list.push(
-                    container(future)
-                        .width(Fill)
-                        .style(|_| bg(CARD).border(iced::border::rounded(28))),
-                );
-            }
+    fn listing<'a>(&self, line: &Listing<'a>, date: NaiveDate, width: f32, weekly: bool) -> Ui<'a> {
+        let lang = self.display.language;
+        let p = self.colors();
+        let show = line.show;
+        let ep = line.first;
+        let complete = line.downloaded && self.display.show_downloads;
+        let checked = line.watched;
+        let air = ep.airs.unwrap().with_timezone(&Local);
+        let suffix = if line.count > 1 {
+            format!("×{}", line.count)
+        } else if self.display.codes && width >= 142. && !weekly {
+            ep.code()
         } else {
-            let empty = self.library.shows.is_empty();
-            list=list.push(container(column![scene(),column![title(if empty{"Your first show"}else{"No upcoming episodes"}).size(24),note(if empty{"Follow a show to see its next episode here, or bring your library over from Trakt."}else{"Nothing scheduled in the next two months. Open a show in your library to refresh its schedule."}),action("Add a show",Some(Msg::Go(Page::Discover)),CONTROL,INK),ghost(if empty{"Sync & backups"}else{"View library"},Msg::Go(if empty{Page::Connections}else{Page::Library}))].padding(20).spacing(12)]).style(|_|bg(CARD).border(iced::border::rounded(28))));
+            String::new()
+        };
+        let space_used = if suffix.is_empty() {
+            0.
+        } else {
+            suffix.len() as f32 * 6.6 + 5.
+        };
+        let name = truncate(
+            &show.name,
+            ((width - 34. - space_used) / 6.5).max(4.) as usize,
+        );
+        let fg = if checked {
+            p.ink.scale_alpha(0.84)
+        } else if complete {
+            p.lagoon
+        } else {
+            p.ink
+        };
+        let row_text = row![
+            text(name)
+                .width(Fill)
+                .font(SEMIBOLD)
+                .size(12)
+                .wrapping(text::Wrapping::None),
+            text(suffix).font(MONO).size(10).color(fg.scale_alpha(0.9))
+        ]
+        .align_y(Center)
+        .spacing(3);
+        let mut info = column![row_text].spacing(4);
+        if weekly {
+            info = info.push(
+                text(truncate(&ep.title, ((width - 24.) / 6.8).max(4.) as usize))
+                    .size(12)
+                    .wrapping(text::Wrapping::None),
+            );
+            info = info.push(meta(if self.display.codes && width >= 121. {
+                format!("{}  {}", ep.code(), air.format("%H:%M"))
+            } else {
+                air.format("%H:%M").to_string()
+            }));
         }
-        column![heading, scroll_area(list).height(Fill)]
-            .width(320)
-            .spacing(24)
-            .into()
+        let region = button(info)
+            .width(Fill)
+            .padding([if weekly { 8 } else { 2 }, 5])
+            .clip(true)
+            .on_press(Msg::Pick(date))
+            .style(move |_, s| {
+                button::Style {
+                    text_color: fg,
+                    border: iced::border::rounded(6),
+                    ..Default::default()
+                }
+                .with_background(if s == button::Status::Hovered {
+                    p.ink.scale_alpha(0.1)
+                } else {
+                    Color::TRANSPARENT
+                })
+            });
+        let mut strip = row![region].align_y(Center);
+        if line.count == 1 && width >= 90. {
+            let path = if checked {
+                "M4 12L9 17L20 6"
+            } else {
+                "M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12"
+            };
+            let mark = icon(path)
+                .width(14)
+                .height(14)
+                .style(move |_, _| svg::Style {
+                    color: Some(if checked {
+                        p.lagoon
+                    } else {
+                        p.muted.scale_alpha(0.76)
+                    }),
+                });
+            strip = strip.push(tooltip(
+                button(mark)
+                    .padding(3)
+                    .on_press(Msg::Toggle(show.id, ep.id, Toggle::Watched))
+                    .style(|t, s| paint(t, CLEAR, s)),
+                text(if checked {
+                    lang.label("Mark unwatched")
+                } else {
+                    lang.label("Mark watched")
+                })
+                .size(12),
+                tooltip::Position::Top,
+            ));
+        }
+        let fill = if checked {
+            p.ink.scale_alpha(0.048)
+        } else if complete {
+            p.ink.scale_alpha(0.18)
+        } else {
+            p.ink.scale_alpha(0.095)
+        };
+        let details = format!(
+            "{}   ·   {}   ·   {}",
+            show.name,
+            ep.code(),
+            air.format("%H:%M")
+        );
+        tooltip(
+            container(strip)
+                .width(Fill)
+                .style(move |_| bg(fill).border(iced::border::rounded(6))),
+            container(text(details).size(13))
+                .padding(8)
+                .style(move |_| bg(p.card).border(iced::border::rounded(10))),
+            tooltip::Position::Top,
+        )
+        .gap(4)
+        .into()
     }
     pub(super) fn calendar(&self) -> Ui<'_> {
-        let origin = airlume_core::calendar_origin(self.start, self.library.monday_first);
+        let lang = self.display.language;
+        let p = self.colors();
+        let weekly = self.week.is_some();
+        let origin = self
+            .week
+            .map(|d| week_origin(d, self.library.monday_first))
+            .unwrap_or_else(|| {
+                tv_time_core::calendar_origin(self.start, self.library.monday_first)
+            });
         let days = self.library.days::<42, _>(origin, &Local);
-        let total: usize = days
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| (origin + Days::new(*i as u64)).month() == self.start.month())
-            .map(|(_, e)| e.len())
-            .sum();
-        let side = !self.has_drawer() && self.window.width >= 1100.;
-        let compact = self.window.height < 710. || self.window.width < 980.;
-        let x = if compact { 20. } else { 32. };
-        let wide = self.window.width
-            - x * 2.
-            - if self.has_drawer() {
-                360.
-            } else if side {
-                348.
+        let wide = self.window.width - 40. - if self.has_drawer() { INSPECTOR } else { 0. };
+        let cell_width = wide / 7. - 10.;
+        let narrow = wide < 570.;
+        let compact = self.window.height < 710. || narrow;
+        let label = if weekly {
+            lang.week(origin)
+        } else {
+            lang.month(self.start)
+        };
+        let prev = tool(
+            if weekly {
+                lang.label("Previous week")
             } else {
-                0.
-            };
-        let mut header = row![
+                lang.label("Previous month")
+            },
+            "M15 6L9 12L15 18",
+            Msg::Month(-1),
+        );
+        let next = tool(
+            if weekly {
+                lang.label("Next week")
+            } else {
+                lang.label("Next month")
+            },
+            "M9 6L15 12L9 18",
+            Msg::Month(1),
+        );
+        let picker = button(
+            row![
+                title(&label).size(if narrow {
+                    17
+                } else if compact {
+                    23
+                } else {
+                    30
+                }),
+                icon("M6 9L12 15L18 9").width(14).height(14)
+            ]
+            .align_y(Center)
+            .spacing(7),
+        )
+        .padding([4, 5])
+        .on_press(Msg::ChooseMonth)
+        .style(|t, s| paint(t, CLEAR, s));
+        let segment = |name, active: bool| {
             button(
-                row![
-                    title(&self.start.format("%B %Y").to_string()).size(if wide < 550. {
-                        22
-                    } else {
-                        32
-                    }),
-                    icon("M6 9L12 15L18 9", "#1a1817")
-                ]
-                .spacing(10)
-                .align_y(Center)
+                container(text(lang.label(name)).size(13).font(SEMIBOLD))
+                    .center_x(70)
+                    .center_y(28),
             )
             .padding(0)
-            .on_press(Msg::ChooseMonth)
-            .style(|_, _| paint(CLEAR, INK, button::Status::Active))
-        ]
-        .spacing(12)
-        .height(44)
-        .align_y(Center);
-        if wide > 570. {
-            header = header.push(meta(format!(
-                "{total} episode{}",
-                if total == 1 { "" } else { "s" }
-            )))
-        }
-        let arrows = row![
-            tool("Previous month", "M15 6L9 12L15 18", Msg::Month(-1), false),
-            tool("Next month", "M9 6L15 12L9 18", Msg::Month(1), false)
-        ];
-        header = header.push(space().width(Fill));
-        if !side && self.library.shows.is_empty() && wide > 520. {
-            header = header.push(action(
-                "Add a show",
-                Some(Msg::Go(Page::Discover)),
-                FIRE,
-                CARD,
-            ))
-        }
-        if wide > 395. {
-            header = header.push(action("Today", Some(Msg::Month(0)), CARD, INK))
-        }
-        header =
-            header.push(container(arrows).style(|_| bg(CARD).border(iced::border::rounded(24))));
-        let mut labels = row![].height(if compact { 32 } else { 46 }).align_y(Center);
-        for i in 0..7 {
-            labels = labels.push(
-                container(meta(
-                    (origin + Days::new(i))
-                        .format("%a")
-                        .to_string()
-                        .to_uppercase(),
-                ))
-                .width(Fill)
-                .padding([0, if wide < 630. { 7 } else { 15 }]),
-            )
-        }
-        let mut month =
-            column![
-                container(labels).style(|_| bg(CARD).border(iced::border::rounded(
-                    iced::border::Radius::from(28).bottom(0)
-                )))
+            .on_press_maybe((!active).then_some(Msg::SwitchWeek))
+            .style(move |_, status| {
+                let fill = if active {
+                    p.card
+                } else if status == button::Status::Hovered {
+                    p.line
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    text_color: if active { p.ink } else { p.muted },
+                    border: iced::border::rounded(8),
+                    ..Default::default()
+                }
+                .with_background(fill)
+            })
+        };
+        let switch = container(row![segment("Month", !weekly), segment("Week", weekly)])
+            .padding(3)
+            .style(move |_| bg(p.ink.scale_alpha(0.075)).border(iced::border::rounded(11)));
+        let today = ghost(lang.label("Today"), Msg::MonthHome).padding([8, 9]);
+        let navigation = row![prev, today, next].align_y(Center);
+        let bar = if narrow {
+            row![picker, space().width(Fill), navigation]
+        } else {
+            row![
+                container(picker).width(Fill),
+                switch,
+                container(navigation).align_right(Fill)
             ]
-            .spacing(1)
-            .height(Fill);
-        let slots = event_slots(self.window.height, self.error.is_some());
-        for w in 0..6 {
-            let mut week = row![].spacing(1).height(Fill);
+            .spacing(8)
+        }
+        .align_y(Center)
+        .height(if compact { 48 } else { 62 });
+        let mut labels = row![];
+        for i in 0..7 {
+            let date = origin + Days::new(i);
+            labels = labels.push(
+                container(
+                    text(lang.weekday(date))
+                        .size(13)
+                        .font(SEMIBOLD)
+                        .color(p.muted),
+                )
+                .align_right(Fill)
+                .padding([7, 10]),
+            );
+        }
+        let mut month = column![bar, labels].height(Fill).width(Fill);
+        // Keep only the weeks that contain a day of the selected month.
+        let weeks = if weekly {
+            1
+        } else if (origin + Days::new(35)).month() == self.start.month() {
+            6
+        } else if (origin + Days::new(28)).month() == self.start.month() {
+            5
+        } else {
+            4
+        };
+        let slots = event_slots(self.window.height, weeks, self.error.is_some());
+        for w in 0..weeks {
+            let mut week = row![].height(Fill);
             for i in 0..7 {
-                let index = w * 7 + i;
-                let date = origin + Days::new(index as u64);
+                let idx = w * 7 + i;
+                let date = origin + Days::new(idx as u64);
                 let today = date == self.today;
                 let selected = self.day == Some(date);
-                let entries = &days[index];
-                let compact_cell = wide < 680. || slots == 1;
-                let num = container(text(date.day().to_string()).size(14).font(SEMIBOLD).color(
-                    if today {
-                        CARD
-                    } else if date.month() != self.start.month() {
-                        MUTED
+                let adjacent = !weekly && date.month() != self.start.month();
+                let entries = &days[idx];
+                let lines = listings(entries, self.display.group);
+                let number = text(date.day().to_string())
+                    .font(SEMIBOLD)
+                    .size(if compact { 14 } else { 16 })
+                    .color(if today {
+                        p.paper
+                    } else if adjacent {
+                        p.muted.scale_alpha(0.68)
                     } else {
-                        INK
-                    },
-                ))
-                .center(if compact_cell { 22 } else { 26 })
-                .style(move |_| {
-                    bg(if today { FIRE } else { CLEAR }).border(iced::border::rounded(20))
-                });
-                let mut content = column![num]
-                    .spacing(if compact_cell { 1 } else { 3 })
+                        p.ink
+                    });
+                let badge = container(number)
+                    .center(if compact { 23 } else { 27 })
+                    .style(move |_| {
+                        if today {
+                            bg(p.ink).border(iced::border::rounded(20))
+                        } else {
+                            container::Style::default()
+                        }
+                    });
+                let date_label = container(badge).align_right(Fill);
+                let button = button(date_label)
+                    .padding([4, 5])
                     .width(Fill)
-                    .height(Fill);
-                let visible = if wide < 520. {
-                    0
-                } else if entries.len() > slots {
-                    slots - 1
+                    .height(Fill)
+                    .on_press(Msg::Pick(date))
+                    .style(move |_, state| {
+                        let color = if selected || state == button::Status::Hovered {
+                            p.ink.scale_alpha(0.10)
+                        } else if today {
+                            p.ink.scale_alpha(0.045)
+                        } else {
+                            Color::TRANSPARENT
+                        };
+                        button::Style {
+                            border: iced::border::rounded(8),
+                            ..Default::default()
+                        }
+                        .with_background(color)
+                    });
+                let mut cell = stack![button].height(Fill).width(Fill).clip(true);
+                let max = if weekly {
+                    usize::MAX
+                } else if compact {
+                    1
                 } else {
                     slots
                 };
-                for (show, ep) in entries.iter().copied().take(visible) {
-                    let watched = ep.marks.watched_at.is_some();
-                    let mark: Ui = if watched {
-                        svg(svg::Handle::from_memory(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#6b655f" stroke-width="2" d="M1 8L6 13L15 3"/></svg>"##.as_slice())).width(10).height(10).into()
-                    } else {
-                        container(space().width(6).height(6))
-                            .style(move |_| bg(series(show.id)).border(iced::border::rounded(6)))
-                            .into()
-                    };
-                    let label = truncate(&show.name, ((wide / 7. - 28.) / 6.6).max(3.) as usize);
-                    content = content.push(
-                        row![
-                            mark,
-                            text(label)
-                                .size(12)
-                                .color(if watched {
-                                    MUTED
-                                } else if ep.marks.downloaded {
-                                    LAGOON
-                                } else {
-                                    INK
-                                })
-                                .wrapping(text::Wrapping::None)
-                        ]
-                        .spacing(5)
-                        .align_y(Center)
-                        .padding([0, 2]),
-                    );
+                let visible = if narrow {
+                    0
+                } else if lines.len() > max {
+                    max - 1
+                } else {
+                    max
+                };
+                let mut list = column![]
+                    .spacing(if weekly { 6 } else { 2 })
+                    .padding([4, 3])
+                    .width(Fill);
+                for line in lines.iter().take(visible) {
+                    list = list.push(self.listing(line, date, cell_width, weekly))
                 }
-                if entries.len() > visible {
-                    let count = entries.len() - visible;
-                    let caption = if wide < 520. {
+                if lines.len() > visible {
+                    let count = lines[visible..].iter().map(|l| l.count).sum::<usize>();
+                    let caption = if narrow {
                         format!("+{count}")
                     } else if visible == 0 {
-                        format!("{count} episode{}", if count == 1 { "" } else { "s" })
+                        lang.episodes(count)
                     } else {
-                        format!("+{count} more")
+                        lang.more(count)
                     };
-                    content = content.push(
-                        text(caption)
-                            .size(12)
-                            .color(MUTED)
-                            .wrapping(text::Wrapping::None),
-                    );
+                    list = list.push(ghost(&caption, Msg::Pick(date)).padding([1, 5]).clip(true));
                 }
-                let base = if selected {
-                    CONTROL
-                } else if today {
-                    color!(0xfbeae2)
-                } else {
-                    CARD
-                };
-                week = week.push(
-                    button(content)
-                        .width(Fill)
-                        .height(Fill)
-                        .clip(true)
-                        .padding(if compact_cell { 5 } else { 9 })
-                        .on_press(Msg::Pick(date))
-                        .style(move |_, s| button::Style {
-                            border: iced::border::rounded(
-                                iced::border::Radius::from(0)
-                                    .bottom_left(if index == 35 { 26 } else { 0 })
-                                    .bottom_right(if index == 41 { 26 } else { 0 }),
-                            ),
-                            ..paint(
-                                base,
-                                INK,
-                                if s == button::Status::Pressed {
-                                    button::Status::Hovered
-                                } else {
-                                    s
-                                },
-                            )
-                        }),
-                );
+                if !lines.is_empty() {
+                    if weekly && !narrow {
+                        cell = cell.push(
+                            container(scroll_area(list).height(Fill))
+                                .height(Fill)
+                                .padding(iced::Padding::default().top(38)),
+                        )
+                    } else {
+                        cell =
+                            cell.push(container(list).padding(
+                                iced::Padding::default().top(if compact { 26. } else { 31. }),
+                            ))
+                    }
+                }
+                week = week.push(cell);
             }
-            month = month.push(week)
+            month = month
+                .push(container(space().height(1).width(Fill)).style(move |_| bg(p.line)))
+                .push(week);
         }
-        let card = container(month)
-            .height(Fill)
-            .width(Fill)
-            .style(|_| bg(LINE).border(iced::border::rounded(28)));
-        let mut body = row![
-            column![header, card]
-                .spacing(if compact { 12 } else { 24 })
-                .width(Fill)
-        ]
-        .spacing(28);
-        if side {
-            body = body.push(self.next_panel())
+        if self.library.shows.is_empty() && !narrow {
+            month = month.push(
+                row![action(
+                    lang.label("+  Add a show"),
+                    Some(Msg::Go(Page::Discover)),
+                    FIRE
+                ),]
+                .align_y(Center)
+                .spacing(6)
+                .height(44),
+            );
+        } else if narrow {
+            month = month.push(ghost(
+                if weekly {
+                    lang.label("Month")
+                } else {
+                    lang.label("Week")
+                },
+                Msg::SwitchWeek,
+            ));
         }
-        body.padding(iced::Padding {
-            top: if compact { 6. } else { 16. },
-            left: x,
-            right: if self.has_drawer() { 16. } else { x },
-            bottom: if compact { 16. } else { 28. },
-        })
-        .height(Fill)
-        .width(Fill)
-        .into()
+        month
+            .padding(
+                iced::Padding::default()
+                    .left(if narrow { 8 } else { 20 })
+                    .right(if narrow { 8 } else { 20 })
+                    .bottom(8),
+            )
+            .into()
     }
 }
-#[test]
-fn overflow_stays_accessible() {
-    assert_eq!(event_slots(590., true), 1);
-    assert!(event_slots(740., false) >= 2);
-    assert!(event_slots(1100., false) > event_slots(740., false));
-    assert_eq!(truncate("きょうは晴れ", 4), "きょう…");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crowded_calendar() {
+        assert_eq!(event_slots(590., 6, true), 1);
+        assert!(event_slots(860., 6, false) >= 3);
+        assert_eq!(truncate("きょうは晴れ", 4), "きょう…");
+    }
+    #[test]
+    fn week_boundaries() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(
+            week_origin(day, true),
+            NaiveDate::from_ymd_opt(2026, 12, 28).unwrap()
+        );
+        assert_eq!(
+            week_origin(day, false),
+            NaiveDate::from_ymd_opt(2026, 12, 27).unwrap()
+        );
+    }
 }

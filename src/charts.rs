@@ -1,0 +1,360 @@
+//! The optional weekly chart shows rankings only. Never interpret source HTML
+//! as navigation, commands or a transfer. Rebuild external links from IDs.
+use super::*;
+use crate::view::skeleton;
+use iced::{
+    Alignment::Center,
+    Element, Fill,
+    widget::{button, column, container, row, scrollable, space, text},
+};
+use scraper::{ElementRef, Html, Selector};
+
+#[derive(Default)]
+pub struct Charts {
+    pub visible: bool,
+    loading: bool,
+    archive: Vec<Week>,
+    current: usize,
+    error: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub struct Week {
+    date: NaiveDate,
+    entries: Vec<Movie>,
+}
+#[derive(Clone, Debug)]
+struct Movie {
+    rank: u8,
+    previous: String,
+    title: String,
+    imdb: Option<u64>,
+    rating: String,
+    trailer: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub enum Event {
+    Open,
+    Back,
+    Older,
+    Newer,
+    Load,
+    Loaded(Result<Vec<Week>, String>),
+    Movie(usize, bool),
+}
+fn plain(el: ElementRef<'_>) -> String {
+    el.text()
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn parse(html: &str, year: i32) -> Vec<Week> {
+    let doc = Html::parse_document(html);
+    let blocks = Selector::parse("h2,table.css.hover").unwrap();
+    let row = Selector::parse("tr").unwrap();
+    let td = Selector::parse("td").unwrap();
+    let links = Selector::parse("a[href]").unwrap();
+    let mut date = None;
+    let mut archive = vec![];
+    for block in doc.select(&blocks) {
+        if block.value().name() == "h2" {
+            let heading = plain(block);
+            date = heading
+                .split_once("ending on ")
+                .and_then(|(_, s)| s.split_once(" are"))
+                .and_then(|(s, _)| {
+                    NaiveDate::parse_from_str(&format!("{s} {year}"), "%B %d %Y").ok()
+                });
+            continue;
+        }
+        let Some(d) = date.take() else { continue };
+        let mut entries = vec![];
+        for tr in block.select(&row) {
+            let cells: Vec<_> = tr.select(&td).collect();
+            if cells.len() != 4 {
+                continue;
+            }
+            let Ok(rank) = plain(cells[0]).parse::<u8>() else {
+                continue;
+            };
+            if rank != entries.len() as u8 + 1 || rank > 10 {
+                continue;
+            }
+            let mut item = Movie {
+                rank,
+                previous: plain(cells[1]).chars().take(8).collect(),
+                title: plain(cells[2]).chars().take(140).collect(),
+                rating: "–".into(),
+                imdb: None,
+                trailer: None,
+            };
+            for link in cells[3].select(&links) {
+                let Some(url) = link.attr("href").and_then(|s| url::Url::parse(s).ok()) else {
+                    continue;
+                };
+                if url.scheme() != "https" {
+                    continue;
+                }
+                match url.host_str() {
+                    Some("www.imdb.com" | "imdb.com") => {
+                        item.imdb = url
+                            .path()
+                            .strip_prefix("/title/tt")
+                            .and_then(|s| s.split('/').next()?.parse().ok());
+                        if let Ok(n) = plain(link).parse::<f32>()
+                            && (0.0..=10.).contains(&n)
+                        {
+                            item.rating = format!("{n:.1}")
+                        }
+                    }
+                    Some("www.youtube.com" | "youtube.com") if url.path() == "/watch" => {
+                        item.trailer = url
+                            .query_pairs()
+                            .find(|(k, v)| {
+                                k == "v"
+                                    && v.len() == 11
+                                    && v.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || [b'_', b'-'].contains(&b)
+                                    })
+                            })
+                            .map(|(_, v)| v.into_owned());
+                    }
+                    _ => {}
+                }
+            }
+            if !item.title.is_empty() {
+                entries.push(item)
+            }
+        }
+        if entries.len() == 10 {
+            archive.push(Week { date: d, entries })
+        }
+    }
+    archive.sort_by_key(|w| w.date);
+    archive
+}
+async fn fetch(year: i32) -> Result<Vec<Week>, String> {
+    let client = provider::client()?;
+    let mut all = vec![];
+    for y in [year, year - 1] {
+        let url = format!("https://torrentfreak.com/most-pirated-movies-of-{y}-weekly-archive/");
+        let mut res = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "Could not reach TorrentFreak.")?;
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        if !res.status().is_success() {
+            return Err(format!("Movie archive returned HTTP {}.", res.status()));
+        }
+        let mut bytes = vec![];
+        while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete movie archive.")? {
+            if bytes.len() + chunk.len() > 4_000_000 {
+                return Err("Movie archive is too large.".into());
+            }
+            bytes.extend_from_slice(&chunk)
+        }
+        all.extend(parse(&String::from_utf8_lossy(&bytes), y));
+        if !all.is_empty() {
+            break;
+        }
+    }
+    if all.is_empty() {
+        return Err("No complete weekly chart is available.".into());
+    }
+    Ok(all)
+}
+impl App {
+    pub fn chart_event(&mut self, e: Event) -> Task<Msg> {
+        use Event::*;
+        let s = &mut self.charts;
+        match e {
+            Open => {
+                s.visible = true;
+                if s.archive.is_empty() {
+                    return self.chart_event(Load);
+                }
+            }
+            Load if !s.loading => {
+                s.loading = true;
+                s.error = None;
+                return Task::perform(fetch(self.today.year()), |r| Msg::Chart(Loaded(r)));
+            }
+            Loaded(result) => {
+                s.loading = false;
+                match result {
+                    Ok(v) => {
+                        s.current = v.len().saturating_sub(1);
+                        s.archive = v
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+            }
+            Back => s.visible = false,
+            Older => s.current = s.current.saturating_sub(1),
+            Newer if s.current + 1 < s.archive.len() => s.current += 1,
+            Movie(index, trailer) => {
+                if let Some(m) = s.archive.get(s.current).and_then(|w| w.entries.get(index)) {
+                    let link = if trailer {
+                        m.trailer
+                            .as_ref()
+                            .map(|v| format!("https://www.youtube.com/watch?v={v}"))
+                    } else {
+                        m.imdb
+                            .map(|id| format!("https://www.imdb.com/title/tt{id:07}/"))
+                    };
+                    if let Some(url) = link
+                        && open::that_detached(url).is_err()
+                    {
+                        self.error = Some("Unable to open browser.".into())
+                    }
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+    pub fn chart_view(&self) -> Element<'_, Msg> {
+        use Event::*;
+        let s = &self.charts;
+        let p = self.colors();
+        let action = |label: &'static str, e: Event, enabled| {
+            button(text(label).size(14))
+                .padding([8, 12])
+                .on_press_maybe(if enabled { Some(Msg::Chart(e)) } else { None })
+                .style(move |_, state| {
+                    iced::widget::button::Style {
+                        border: iced::border::rounded(22),
+                        text_color: if enabled { p.ink } else { p.muted },
+                        ..Default::default()
+                    }
+                    .with_background(
+                        if state == iced::widget::button::Status::Hovered {
+                            p.line
+                        } else {
+                            p.control
+                        },
+                    )
+                })
+        };
+        let mut page = column![
+            row![
+                action("Back", Back, true),
+                text("Weekly movie chart").size(26),
+                space().width(Fill),
+                action("Refresh", Load, !s.loading)
+            ]
+            .align_y(Center)
+            .spacing(16)
+        ]
+        .spacing(16)
+        .max_width(860);
+        if let Some(err) = &s.error {
+            page = page.push(text(err).color(p.accent))
+        }
+        if s.loading && s.archive.is_empty() {
+            page = page.push(skeleton(218, 16, 8.));
+            let mut rows = column![].spacing(16);
+            for width in [244, 172, 280, 190, 246, 164, 211, 227, 158, 265] {
+                rows = rows.push(
+                    row![
+                        skeleton(26, 16, 5.),
+                        skeleton(42, 12, 6.),
+                        skeleton(width as f32, 14, 7.),
+                        space().width(Fill),
+                        skeleton(36, 12, 6.),
+                        skeleton(64, 32, 16.),
+                        skeleton(76, 32, 16.)
+                    ]
+                    .align_y(Center)
+                    .spacing(12),
+                );
+            }
+            page = page.push(container(rows).padding(20).style(move |_| {
+                container::Style::default()
+                    .background(p.card)
+                    .border(iced::border::rounded(24))
+            }));
+        } else if s.loading {
+            page = page.push(skeleton(Fill, 4, 2.));
+        }
+        if let Some(w) = s.archive.get(s.current) {
+            page = page.push(
+                row![
+                    text(format!(
+                        "TorrentFreak   ·   {}",
+                        w.date.format("%B %-d, %Y")
+                    ))
+                    .size(15)
+                    .color(p.muted),
+                    space().width(Fill),
+                    action("Previous", Older, s.current > 0),
+                    action("Next", Newer, s.current + 1 < s.archive.len())
+                ]
+                .spacing(8)
+                .align_y(Center),
+            );
+            let mut items = column![].spacing(12);
+            for (i, m) in w.entries.iter().enumerate() {
+                items = items.push(
+                    row![
+                        text(format!("{:02}", m.rank)).width(30),
+                        text(&m.previous).width(46).size(13).color(p.muted),
+                        text(&m.title).width(Fill).size(15),
+                        text(&m.rating).width(36).size(14),
+                        action("IMDb", Movie(i, false), m.imdb.is_some()),
+                        action("Trailer", Movie(i, true), m.trailer.is_some())
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                )
+            }
+            page = page.push(container(items).padding(20).style(move |_| {
+                iced::widget::container::Style::default()
+                    .background(p.card)
+                    .border(iced::border::rounded(24))
+            }));
+        }
+        scrollable(container(page).center_x(Fill).padding(26))
+            .height(Fill)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parser_only_links_supported_identifiers() {
+        let mut page = String::from("<h2>Week ending on May 04 are:</h2><table class='css hover'>");
+        for rank in 1..=10 {
+            page += &format!(
+                "<tr><td>{rank}</td><td>(1)</td><td>Demo</td><td><a href='https://www.imdb.com.invalid/title/tt123/'>10</a><a href='https://www.youtube.com/watch?v=bogus'>Play</a></td></tr>"
+            );
+        }
+        page += "</table>";
+        let rows = parse(&page, 2026);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].entries.len(), 10);
+        assert!(
+            rows[0]
+                .entries
+                .iter()
+                .all(|m| m.imdb.is_none() && m.trailer.is_none())
+        );
+    }
+    #[tokio::test]
+    #[ignore = "Checks the public movie ranking feed. No playback."]
+    async fn live_weekly_movies() {
+        let rows = fetch(2026).await.unwrap();
+        assert!(rows.len() > 1);
+        assert!(
+            rows.last()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|m| m.imdb.is_some())
+        );
+    }
+}

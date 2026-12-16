@@ -1,0 +1,254 @@
+//! Opt-in compatibility with the public search profiles from the desktop app.
+//! These are fixed HTTPS origins. Do not rotate mirrors, sign in, forward
+//! indexer credentials, or execute scripts from provider pages.
+use crate::{indexer::Candidate, trakt::Outcome, transfers::Input};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+mod html;
+mod metainfo;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Engine {
+    #[default]
+    Torznab,
+    ThePirateBay,
+    #[serde(rename = "1337x")]
+    X1337,
+    ETag,
+    FileMood,
+    Idope,
+    KATws,
+    Knaben,
+    LimeTorrents,
+    Nyaa,
+    ShowRSS,
+    #[serde(rename = "theRARBG")]
+    TheRarbg,
+    TorrentDownloads,
+    Uindex,
+}
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Torznab => "Torznab / Jackett",
+            Self::ThePirateBay => "The Pirate Bay",
+            Self::X1337 => "1337x",
+            Self::ETag => "ETag",
+            Self::FileMood => "FileMood",
+            Self::Idope => "iDope",
+            Self::KATws => "KATws",
+            Self::Knaben => "Knaben",
+            Self::LimeTorrents => "LimeTorrents",
+            Self::Nyaa => "Nyaa",
+            Self::ShowRSS => "ShowRSS",
+            Self::TheRarbg => "theRARBG",
+            Self::TorrentDownloads => "TorrentDownloads",
+            Self::Uindex => "Uindex",
+        })
+    }
+}
+
+impl Engine {
+    pub const ALL: [Self; 14] = [
+        Self::Torznab,
+        Self::ThePirateBay,
+        Self::X1337,
+        Self::ETag,
+        Self::FileMood,
+        Self::Idope,
+        Self::KATws,
+        Self::Knaben,
+        Self::LimeTorrents,
+        Self::Nyaa,
+        Self::ShowRSS,
+        Self::TheRarbg,
+        Self::TorrentDownloads,
+        Self::Uindex,
+    ];
+
+    fn base(self) -> Outcome<Url> {
+        let host = match self {
+            Self::Torznab => return Err("Choose a configured Torznab feed.".into()),
+            Self::ThePirateBay => "thepiratebay0.org",
+            Self::X1337 => "1337x.to",
+            Self::ETag => "extratorrent.st",
+            Self::FileMood => "filemood.com",
+            Self::Idope => "idope.me",
+            Self::KATws => "kickass.ws",
+            Self::Knaben => "knaben.org",
+            Self::LimeTorrents => "www.limetorrents.fun",
+            Self::Nyaa => "nyaa.si",
+            Self::ShowRSS => "showrss.info",
+            Self::TheRarbg => "therarbg.to",
+            Self::TorrentDownloads => "www.torrentdownloads.pro",
+            Self::Uindex => "uindex.org",
+        };
+        Url::parse(&format!("https://{host}/")).map_err(|_| "Invalid source origin.".into())
+    }
+
+    fn search_url(self, query: &str) -> Outcome<Url> {
+        let query = query.trim();
+        if !query.chars().any(char::is_alphanumeric)
+            || query.len() > 512
+            || query.chars().any(char::is_control)
+        {
+            return Err("Enter a show or episode to search for.".into());
+        }
+        let q = url::form_urlencoded::byte_serialize(query.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        let path = match self {
+            Self::Torznab => return Err("Choose a configured Torznab feed.".into()),
+            Self::ThePirateBay => format!("search/{q}/0/7/0"),
+            Self::X1337 => format!("sort-search/{q}/1/"),
+            Self::ETag => format!("search/?search={q}&srt=seeds&order=desc&new=1&x=0&y=0"),
+            Self::FileMood => format!("result?q={q}%20in%3Atitle"),
+            Self::Idope => format!("torrent-list/{q}/?o=-1"),
+            Self::KATws => format!("usearch/{q}/?field=seeders&sorder=desc"),
+            Self::Knaben => format!("search/{q}/0/1/seeders"),
+            Self::LimeTorrents => format!("search/all/{q}/seeds/1/"),
+            Self::Nyaa => format!("?q={q}&f=0&c=0_0&s=seeders&o=desc"),
+            Self::ShowRSS => "browse".into(),
+            Self::TheRarbg => format!("get-posts/keywords:{q}:order:-se/"),
+            Self::TorrentDownloads => format!("search/?search={q}"),
+            Self::Uindex => format!("search.php?search={q}"),
+        };
+        self.base()?
+            .join(&path)
+            .map_err(|_| "Invalid search query.".into())
+    }
+    fn needs_details(self) -> bool {
+        matches!(
+            self,
+            Self::X1337 | Self::LimeTorrents | Self::TheRarbg | Self::TorrentDownloads
+        )
+    }
+
+    pub async fn search(self, query: &str) -> Outcome<Vec<Candidate>> {
+        self.search_with(query, &transport::Public).await
+    }
+    async fn search_with(
+        self,
+        query: &str,
+        fetch: &impl transport::Fetch,
+    ) -> Outcome<Vec<Candidate>> {
+        let mut url = self.search_url(query)?;
+        let show = (self == Self::ShowRSS)
+            .then(|| html::ShowQuery::new(query))
+            .transpose()?;
+        let mut page = transport::html(fetch, self, &url).await?;
+        if let Some(show) = &show {
+            let Some(id) = show.show_id(&page)? else {
+                return Ok(vec![]);
+            };
+            url = self
+                .base()?
+                .join(&format!("browse/{id}"))
+                .map_err(|_| "Invalid ShowRSS series.")?;
+            page = transport::html(fetch, self, &url).await?;
+        }
+        let mut hits = html::parse(self, &url, &page)?;
+        if let Some(show) = show {
+            hits.retain_mut(|item| show.normalize(&mut item.title));
+        }
+        Ok(hits)
+    }
+}
+
+fn cache_url(hash: &str) -> String {
+    format!(
+        "https://itorrents.org/torrent/{}.torrent",
+        hash.to_ascii_uppercase()
+    )
+}
+
+/// Keep detail and metadata requests out of search. Only resolve a selected
+/// entry. A failed file verification must never fall through to another job.
+pub async fn resolve(hit: &Candidate, prefer_file: bool) -> Outcome<Input> {
+    resolve_with(hit, prefer_file, &transport::Public).await
+}
+async fn resolve_with(
+    hit: &Candidate,
+    prefer_file: bool,
+    fetch: &impl transport::Fetch,
+) -> Outcome<Input> {
+    let engine = hit
+        .origin
+        .filter(|e| *e != Engine::Torznab)
+        .ok_or("Not a public source result.")?;
+    let mut magnet = hit.magnet.clone();
+    let mut torrent = hit.torrent.clone();
+    if engine.needs_details()
+        && !hit.detail.is_empty()
+        && ((prefer_file && torrent.is_empty()) || (!prefer_file && magnet.is_empty()))
+    {
+        let url = Url::parse(&hit.detail).map_err(|_| "Invalid result link.")?;
+        let page = transport::html(fetch, engine, &url).await?;
+        let (detail_magnet, detail_file) = html::details(engine, &url, &page)?;
+        if !detail_magnet.is_empty() {
+            if !magnet.is_empty()
+                && Input::Magnet(magnet).hash()? != Input::Magnet(detail_magnet.clone()).hash()?
+            {
+                return Err("The selected result changed. Search again.".into());
+            }
+            magnet = detail_magnet;
+        }
+        if torrent.is_empty() {
+            torrent = detail_file;
+        }
+    }
+    let expected = if magnet.is_empty() {
+        None
+    } else {
+        Some(Input::Magnet(magnet.clone()).hash()?)
+    };
+    if !prefer_file && expected.is_some() {
+        return Ok(Input::Magnet(magnet));
+    }
+    if torrent.is_empty()
+        && let Some(hash) = &expected
+    {
+        torrent = cache_url(hash);
+    }
+    if torrent.is_empty() {
+        return Err("This source did not offer a usable file or magnet.".into());
+    }
+    let url = Url::parse(&torrent).map_err(|_| "Invalid torrent link.")?;
+    transport::file(fetch, engine, &url, expected.as_deref()).await
+}
+
+/// An optional diagnostic that never sends the user's search, follows a
+/// result, resolves a file, or connects to peers. Only counts are printed.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "Read-only public search on the 13 legacy sources, using a fixed query."]
+async fn live_source_availability() {
+    let mut checks = tokio::task::JoinSet::new();
+    for engine in Engine::ALL.into_iter().filter(|e| *e != Engine::Torznab) {
+        checks.spawn(async move {
+            let query = if engine == Engine::ShowRSS {
+                "Ubuntu S01E01"
+            } else {
+                "Ubuntu"
+            };
+            let result = engine.search(query).await;
+            (engine, result.map(|hits| hits.len()))
+        });
+    }
+    let mut reachable = 0;
+    while let Some(check) = checks.join_next().await {
+        let (engine, result) = check.unwrap();
+        match result {
+            Ok(n) => {
+                reachable += 1;
+                println!("{engine} returned {n} entries");
+            }
+            Err(reason) => println!("{engine} unavailable: {reason}"),
+        }
+    }
+    assert!(reachable > 0, "No engine returned a recognizable response.");
+}

@@ -1,6 +1,16 @@
-//! User-selected clients. Only jobs explicitly linked in Airlume can update an episode.
+//! User-selected clients. Only jobs explicitly linked in TV Time can update an episode.
+mod destination;
+mod files;
+mod legacy;
+#[cfg(test)]
+mod protocol_tests;
+mod rtorrent;
+mod tixati;
+mod utorrent;
 use crate::trakt::Outcome;
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use destination::Destination;
+pub use files::FileEntry;
 use reqwest::{Client, RequestBuilder, Response, header, multipart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,13 +25,32 @@ pub enum Kind {
     Qbit,
     Aria,
     Deluge,
+    Rtorrent,
+    Utorrent,
+    Bigly,
+    Ktorrent,
+    Ttorrent,
+    Tixati,
 }
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Transmission, Self::Qbit, Self::Aria, Self::Deluge];
+    pub const ALL: [Self; 10] = [
+        Self::Transmission,
+        Self::Qbit,
+        Self::Aria,
+        Self::Deluge,
+        Self::Rtorrent,
+        Self::Utorrent,
+        Self::Bigly,
+        Self::Ktorrent,
+        Self::Ttorrent,
+        Self::Tixati,
+    ];
     pub fn port(self) -> u16 {
         match self {
-            Self::Transmission => 9091,
-            Self::Qbit => 8080,
+            Self::Transmission | Self::Bigly => 9091,
+            Self::Qbit | Self::Rtorrent | Self::Utorrent | Self::Ktorrent => 8080,
+            Self::Ttorrent => 1080,
+            Self::Tixati => 8888,
             Self::Aria => 6800,
             Self::Deluge => 8112,
         }
@@ -34,6 +63,12 @@ impl std::fmt::Display for Kind {
             Self::Qbit => "qBittorrent",
             Self::Aria => "aria2",
             Self::Deluge => "Deluge",
+            Self::Rtorrent => "rTorrent",
+            Self::Utorrent => "µTorrent / BitTorrent",
+            Self::Bigly => "BiglyBT / Vuze",
+            Self::Ttorrent => "tTorrent",
+            Self::Tixati => "Tixati",
+            Self::Ktorrent => "KTorrent",
         })
     }
 }
@@ -91,6 +126,11 @@ impl Input {
     pub fn hash(&self) -> Outcome<String> {
         match self {
             Self::Magnet(m) => {
+                // A few clients split line-delimited magnet lists. A linked task must
+                // always represent exactly one transfer.
+                if m.chars().any(char::is_control) {
+                    return Err("Paste one magnet link at a time.".into());
+                }
                 let u = Url::parse(m.trim()).map_err(|_| "Invalid magnet link.")?;
                 if u.scheme() != "magnet" {
                     return Err("Choose a torrent file or paste a magnet link.".into());
@@ -124,7 +164,7 @@ fn file_hash(bytes: &[u8]) -> Option<String> {
     while let Some((key, val)) = dict.next_pair().ok()? {
         if key == b"info" {
             let info = val.try_into_dictionary().ok()?.into_raw().ok()?;
-            if !info.windows(8).any(|s| s == b"6:pieces") {
+            if !has_v1_pieces(info)? {
                 return None;
             }
             hash = Some(format!("{:x}", Sha1::digest(info)));
@@ -136,11 +176,27 @@ fn file_hash(bytes: &[u8]) -> Option<String> {
     }
     hash
 }
+/// The key must be in the info dictionary. A substring match can also
+/// succeed on a filename or a comment in a v2-only torrent.
+fn has_v1_pieces(info: &[u8]) -> Option<bool> {
+    let mut decoder = bendy::decoding::Decoder::new(info).with_max_depth(64);
+    let mut fields = decoder.next_object().ok()??.try_into_dictionary().ok()?;
+    while let Some((name, value)) = fields.next_pair().ok()? {
+        if name == b"pieces" {
+            let digests = value.try_into_bytes().ok()?;
+            return Some(!digests.is_empty() && digests.len().is_multiple_of(20));
+        }
+    }
+    Some(false)
+}
 #[derive(Clone, Debug)]
 pub enum Command {
     List,
     Add(Input),
+    AddWith(Input, Destination),
     Set(String, bool),
+    /// Remove only from the client queue. Never request local data deletion.
+    Remove(String),
 }
 pub struct Remote {
     cfg: Config,
@@ -162,13 +218,35 @@ async fn ok(r: Response) -> Outcome<Response> {
     }
     Ok(r)
 }
+async fn bytes(r: Response, limit: usize) -> Outcome<Vec<u8>> {
+    let mut r = ok(r).await?;
+    let mut buf = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|_| "Incomplete client response.")? {
+        if chunk.len() > limit - buf.len() {
+            return Err("Client response too large.".into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
 async fn data(r: Response) -> Outcome<Value> {
-    ok(r)
-        .await?
-        .json()
-        .await
+    serde_json::from_slice(&bytes(r, 32 * 1024 * 1024).await?)
         .map_err(|_| "Unexpected client response.".into())
 }
+fn validate_id(kind: Kind, id: &str) -> Outcome<()> {
+    // Reject bulk-action values such as qBittorrent's "all" and delimited lists.
+    let valid_len = if kind == Kind::Aria {
+        id.len() == 16
+    } else {
+        matches!(id.len(), 40 | 64)
+    };
+    if valid_len && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err("Choose a single transfer.".into())
+    }
+}
+
 fn cookie(r: &Response) -> Outcome<String> {
     let s = r
         .headers()
@@ -208,6 +286,10 @@ impl Remote {
             .await?)
             .await?;
             remote.cookie = cookie(&r)?;
+        } else if c.kind == Kind::Ktorrent {
+            remote.kt_login().await?;
+        } else if c.kind == Kind::Utorrent {
+            remote.ut_login().await?;
         } else if c.kind == Kind::Deluge {
             let r = ok(send(
                 remote
@@ -223,6 +305,13 @@ impl Remote {
             }
         }
         Ok(remote)
+    }
+    fn auth(&self, r: RequestBuilder) -> RequestBuilder {
+        if self.cfg.user.is_empty() {
+            r
+        } else {
+            r.basic_auth(&self.cfg.user, Some(&self.cfg.password))
+        }
     }
     fn qreq(&self, path: &str, post: bool) -> RequestBuilder {
         let c = &self.cfg;
@@ -242,15 +331,17 @@ impl Remote {
     }
     async fn transmission(&mut self, method: &str, args: Value) -> Outcome<Value> {
         for _ in 0..2 {
-            let mut req = self
+            let path = if self.cfg.host.ends_with("/rpc") {
+                self.cfg.host.clone()
+            } else {
+                format!("{}/transmission/rpc", self.cfg.host)
+            };
+            let req = self
                 .http
-                .post(format!("{}/transmission/rpc", self.cfg.host))
+                .post(path)
                 .header("X-Transmission-Session-Id", &self.session)
                 .json(&json!({"method":method,"arguments":args}));
-            if !self.cfg.user.is_empty() {
-                req = req.basic_auth(&self.cfg.user, Some(&self.cfg.password))
-            }
-            let res = send(req).await?;
+            let res = send(self.auth(req)).await?;
             if res.status() == 409 {
                 self.session = res
                     .headers()
@@ -294,7 +385,12 @@ impl Remote {
     pub async fn list(&mut self) -> Outcome<Vec<Job>> {
         let mut jobs = vec![];
         match self.cfg.kind {
-            Kind::Transmission => {
+            Kind::Ktorrent => jobs = self.kt_list().await?,
+            Kind::Tixati => jobs = self.tx_list().await?,
+            Kind::Ttorrent => jobs = self.tt_list().await?,
+            Kind::Rtorrent => jobs = self.rt_list().await?,
+            Kind::Utorrent => jobs = self.ut_list().await?,
+            Kind::Transmission | Kind::Bigly => {
                 let response=self.transmission("torrent-get",json!({"fields":["hashString","name","percentDone","status","metadataPercentComplete"]})).await?;
                 for v in array(&response["torrents"])? {
                     let hash = string(&v["hashString"])?;
@@ -393,22 +489,48 @@ impl Remote {
     pub async fn execute(&mut self, cmd: &Command) -> Outcome<Vec<Job>> {
         match cmd {
             Command::List => {}
-            Command::Add(input) => {
+            Command::Add(input) | Command::AddWith(input, _) => {
+                let defaults = Destination::default();
+                let destination = if let Command::AddWith(_, options) = cmd {
+                    options
+                } else {
+                    &defaults
+                };
+                destination.validate(self.cfg.kind)?;
+                let folder =
+                    (!destination.folder.is_empty()).then_some(destination.folder.as_str());
                 let hash = input.hash()?;
                 let current = self.list().await?;
                 if current.iter().any(|v| v.hash == hash) {
                     return Ok(current);
                 }
                 match self.cfg.kind {
-                    Kind::Transmission => {
-                        let payload = match input {
+                    Kind::Ktorrent => self.kt_add(input).await?,
+                    Kind::Tixati => self.tx_add(input).await?,
+                    Kind::Ttorrent => self.tt_add(input).await?,
+                    Kind::Rtorrent => self.rt_add(input).await?,
+                    Kind::Utorrent => self.ut_add(input).await?,
+                    Kind::Transmission | Kind::Bigly => {
+                        let mut payload = match input {
                             Input::Magnet(m) => json!({"filename":m}),
                             Input::File(b) => json!({"metainfo":STANDARD.encode(b)}),
                         };
+                        if let Some(dir) = folder {
+                            payload["download-dir"] = json!(dir);
+                        }
                         self.transmission("torrent-add", payload).await?;
                     }
                     Kind::Qbit => {
-                        let form = multipart::Form::new();
+                        let mut form = multipart::Form::new();
+                        if let Some(dir) = folder {
+                            // Automatic management can override the requested save path.
+                            form = form
+                                .text("savepath", dir.to_owned())
+                                .text("autoTMM", "false");
+                        }
+                        if !destination.category.is_empty() {
+                            form = form.text("category", destination.category.clone());
+                        }
                         let form = match input {
                             Input::Magnet(m) => form.text("urls", m.clone()),
                             Input::File(b) => form.part(
@@ -426,18 +548,26 @@ impl Remote {
                         }
                     }
                     Kind::Aria => {
-                        match input {
-                            Input::Magnet(m) => self.rpc("aria2.addUri", vec![json!([m])]).await?,
-                            Input::File(b) => {
-                                self.rpc("aria2.addTorrent", vec![json!(STANDARD.encode(b))])
-                                    .await?
-                            }
+                        let (method, mut args) = match input {
+                            Input::Magnet(m) => ("aria2.addUri", vec![json!([m])]),
+                            Input::File(b) => ("aria2.addTorrent", vec![json!(STANDARD.encode(b))]),
                         };
+                        if let Some(dir) = folder {
+                            // addTorrent places the optional web seeds before options.
+                            if matches!(input, Input::File(_)) {
+                                args.push(json!([]));
+                            }
+                            args.push(json!({"dir":dir}));
+                        }
+                        self.rpc(method, args).await?;
                     }
                     Kind::Deluge => {
+                        let options = folder
+                            .map(|dir| json!({"download_location":dir}))
+                            .unwrap_or_else(|| json!({}));
                         match input {
                             Input::Magnet(m) => {
-                                self.rpc("core.add_torrent_magnet", vec![json!(m), json!({})])
+                                self.rpc("core.add_torrent_magnet", vec![json!(m), options])
                                     .await?
                             }
                             Input::File(b) => {
@@ -446,7 +576,7 @@ impl Remote {
                                     vec![
                                         json!("episode.torrent"),
                                         json!(STANDARD.encode(b)),
-                                        json!({}),
+                                        options,
                                     ],
                                 )
                                 .await?
@@ -465,12 +595,31 @@ impl Remote {
                     "Client has not confirmed this hash yet. Refresh before retrying.".into(),
                 );
             }
+            Command::Remove(id) => {
+                validate_id(self.cfg.kind, id)?;
+                self.remove(id).await?;
+            }
             Command::Set(id, resume) => {
-                if id.is_empty() {
-                    return Err("Choose a transfer.".into());
-                }
+                validate_id(self.cfg.kind, id)?;
                 match self.cfg.kind {
-                    Kind::Transmission => {
+                    Kind::Ktorrent => {
+                        self.kt_set(id, if *resume { "start" } else { "stop" })
+                            .await?
+                    }
+                    Kind::Tixati => self.tx_set(id, Some(*resume)).await?,
+                    Kind::Ttorrent => {
+                        self.tt_set(if *resume { "resume" } else { "pause" }, id)
+                            .await?
+                    }
+                    Kind::Rtorrent => {
+                        self.rt_action(id, if *resume { "d.start" } else { "d.stop" })
+                            .await?
+                    }
+                    Kind::Utorrent => {
+                        self.ut_action(id, if *resume { "start" } else { "pause" })
+                            .await?;
+                    }
+                    Kind::Transmission | Kind::Bigly => {
                         self.transmission(
                             if *resume {
                                 "torrent-start"
@@ -525,7 +674,71 @@ impl Remote {
                 }
             }
         }
-        self.list().await
+        let jobs = self.list().await?;
+        if self.cfg.kind == Kind::Tixati {
+            // A legacy HTML endpoint may return 200 for a failed form. Check
+            // the observed queue state instead of reporting a false success.
+            let confirmed = match cmd {
+                Command::Set(id, resume) => jobs
+                    .iter()
+                    .any(|j| j.id.eq_ignore_ascii_case(id) && j.paused != *resume),
+                Command::Remove(id) => !jobs.iter().any(|j| j.id.eq_ignore_ascii_case(id)),
+                _ => true,
+            };
+            if !confirmed {
+                return Err("Tixati has not confirmed the change. Refresh before retrying.".into());
+            }
+        }
+        Ok(jobs)
+    }
+    async fn remove(&mut self, id: &str) -> Outcome<()> {
+        match self.cfg.kind {
+            Kind::Transmission | Kind::Bigly => {
+                self.transmission(
+                    "torrent-remove",
+                    json!({"ids":[id],"delete-local-data":false}),
+                )
+                .await?;
+            }
+            Kind::Qbit => {
+                ok(send(
+                    self.qreq("torrents/delete", true)
+                        .form(&[("hashes", id), ("deleteFiles", "false")]),
+                )
+                .await?)
+                .await?;
+            }
+            Kind::Deluge => {
+                if self
+                    .rpc("core.remove_torrent", vec![json!(id), json!(false)])
+                    .await?
+                    == false
+                {
+                    return Err("Deluge could not remove this transfer.".into());
+                }
+            }
+            Kind::Aria => {
+                let status = self
+                    .rpc("aria2.tellStatus", vec![json!(id), json!(["status"])])
+                    .await?;
+                if !matches!(
+                    status["status"].as_str(),
+                    Some("complete" | "removed" | "error")
+                ) {
+                    self.rpc("aria2.remove", vec![json!(id)]).await?;
+                }
+                self.rpc("aria2.removeDownloadResult", vec![json!(id)])
+                    .await?;
+            }
+            Kind::Ktorrent => self.kt_set(id, "remove").await?,
+            Kind::Tixati => self.tx_set(id, None).await?,
+            Kind::Ttorrent => self.tt_set("delete", id).await?,
+            Kind::Rtorrent => self.rt_action(id, "d.erase").await?,
+            Kind::Utorrent => {
+                self.ut_action(id, "remove").await?;
+            }
+        }
+        Ok(())
     }
 }
 fn flag(v: &Value) -> bool {
@@ -567,6 +780,12 @@ mod tests {
             "aria" => Kind::Aria,
             "transmission" => Kind::Transmission,
             "deluge" => Kind::Deluge,
+            "rtorrent" => Kind::Rtorrent,
+            "utorrent" => Kind::Utorrent,
+            "bigly" => Kind::Bigly,
+            "ktorrent" => Kind::Ktorrent,
+            "ttorrent" => Kind::Ttorrent,
+            "tixati" => Kind::Tixati,
             _ => panic!(),
         };
         let cfg = Config {
@@ -581,7 +800,16 @@ mod tests {
         let mut client = Remote::connect(cfg).await.unwrap();
         let input = Input::File(std::fs::read(std::env::var("QA_TORRENT").unwrap()).unwrap());
         let hash = input.hash().unwrap();
-        let command = Command::Add(input);
+        let command = match std::env::var("QA_FOLDER") {
+            Ok(folder) => Command::AddWith(
+                input,
+                Destination {
+                    folder,
+                    category: std::env::var("QA_CATEGORY").unwrap_or_default(),
+                },
+            ),
+            Err(_) => Command::Add(input),
+        };
         let list = client.execute(&command).await.unwrap();
         let target = list.iter().find(|j| j.hash == hash).unwrap();
         let id = target.id.clone();
@@ -606,12 +834,32 @@ mod tests {
             panic!("Expected transfer state was not reached")
         }
         wait(&mut client, &hash, |j| j.complete).await;
+        let files = client.files(&id).await.unwrap();
+        assert!(!files.is_empty());
+        assert!(
+            files
+                .iter()
+                .all(|f| !f.name.is_empty() && f.size > 0 && f.progress >= 1.)
+        );
         client
             .execute(&Command::Set(id.clone(), false))
             .await
             .unwrap();
         wait(&mut client, &hash, |j| j.paused).await;
-        client.execute(&Command::Set(id, true)).await.unwrap();
+        client
+            .execute(&Command::Set(id.clone(), true))
+            .await
+            .unwrap();
         wait(&mut client, &hash, |j| !j.paused).await;
+        if std::env::var("QA_REMOVE").as_deref() == Ok("1") {
+            assert!(
+                !client
+                    .execute(&Command::Remove(id))
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|j| j.hash == hash)
+            );
+        }
     }
 }

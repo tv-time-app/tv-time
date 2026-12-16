@@ -46,7 +46,7 @@ pub struct Api {
 impl Api {
     pub fn new(id: &str, session: Option<Session>) -> Outcome<Self> {
         let http = Client::builder()
-            .user_agent("Airlume/0.2")
+            .user_agent(concat!("TVTime/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(25))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() < 3
@@ -168,7 +168,7 @@ impl Api {
         } else {
             self.http.get(url)
         };
-        if path.starts_with("/sync/") {
+        if path.starts_with("/sync/") || path == "/users/settings" {
             r = r.bearer_auth(
                 &self
                     .session
@@ -186,6 +186,7 @@ impl Api {
     }
     pub async fn rows(&self, path: &str) -> Outcome<Vec<Value>> {
         let mut out = Vec::new();
+        let mut expected_pages = None;
         for page in 1..=1000 {
             let mut request = self.request(path, None)?;
             if path == "/sync/watched/shows" {
@@ -200,12 +201,22 @@ impl Api {
             let pages = response
                 .headers()
                 .get("x-pagination-page-count")
-                .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
-                .unwrap_or(1);
+                .map(|v| v.to_str().ok()?.parse::<u32>().ok())
+                .unwrap_or(Some(expected_pages.unwrap_or(1)))
+                .ok_or("Invalid Trakt pagination.")?;
+            if expected_pages
+                .replace(pages)
+                .is_some_and(|expected| expected != pages)
+            {
+                return Err("Trakt data changed during sync. Please review again.".into());
+            }
             let rows: Vec<Value> = response.json().await.map_err(|_| "Malformed Trakt list.")?;
             let empty = rows.is_empty();
             out.extend(rows);
-            if page >= pages || empty {
+            if empty && pages > 1 {
+                return Err("Incomplete Trakt list. Please review again.".into());
+            }
+            if page >= pages {
                 return Ok(out);
             }
         }
@@ -254,16 +265,28 @@ pub async fn send<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Ou
 pub struct Upload {
     pub history: Vec<Value>,
     pub collection: Vec<Value>,
+    pub(crate) plan: Option<std::sync::Arc<crate::reconcile::Plan>>,
 }
 impl Upload {
     pub fn len(&self) -> usize {
-        self.history.len() + self.collection.len()
+        self.history.len() + self.collection.len() + self.removal_count()
+    }
+    pub fn removal_count(&self) -> usize {
+        self.plan.as_ref().map_or(0, |p| p.removal_count())
     }
     pub async fn publish(&self, api: &Api) -> Outcome<()> {
         let mut sent = false;
-        for (path, shows) in [
-            ("/sync/history", &self.history),
-            ("/sync/collection", &self.collection),
+        let (unwatch, uncollect) = if let Some(plan) = &self.plan {
+            plan.validate(api).await?;
+            (plan.unwatch.as_slice(), plan.uncollect.as_slice())
+        } else {
+            (&[][..], &[][..])
+        };
+        for (path, shows, key) in [
+            ("/sync/history/remove", unwatch, "deleted"),
+            ("/sync/collection/remove", uncollect, "deleted"),
+            ("/sync/history", self.history.as_slice(), "added"),
+            ("/sync/collection", self.collection.as_slice(), "added"),
         ] {
             for chunk in shows.chunks(50) {
                 if sent {
@@ -271,7 +294,9 @@ impl Upload {
                 }
                 sent = true;
                 let value: Value = send(api.request(path, Some(&json!({"shows":chunk})))?).await?;
-                if value.get("added").is_none()
+                if value[key]["episodes"]
+                    .as_u64()
+                    .is_none_or(|n| n < chunk.len() as u64)
                     || value["not_found"].as_object().is_some_and(|items| {
                         items
                             .values()
@@ -284,6 +309,9 @@ impl Upload {
                     );
                 }
             }
+        }
+        if let Some(plan) = &self.plan {
+            plan.confirm(api).await?;
         }
         Ok(())
     }
@@ -315,7 +343,7 @@ mod authorization_tests {
     #[tokio::test]
     #[ignore = "Interactive. Requires Trakt user authorization. Reads counts only."]
     async fn live_device_sign_in() {
-        let mut api = Api::new(&std::env::var("AIRLUME_TRAKT_CLIENT_ID").unwrap(), None).unwrap();
+        let mut api = Api::new(&std::env::var("TV_TIME_TRAKT_CLIENT_ID").unwrap(), None).unwrap();
         let device = api.device().await.unwrap();
         println!(
             "Trakt sign-in site {} · user code {}",
@@ -327,7 +355,7 @@ mod authorization_tests {
             let data = api.rows(endpoint).await.unwrap();
             println!("{endpoint} returned {} rows", data.len());
         }
-        if std::env::var_os("AIRLUME_KEEP_SESSION").is_some() {
+        if std::env::var_os("TV_TIME_KEEP_SESSION").is_some() {
             persist(api.session.as_ref().unwrap()).unwrap()
         }
     }

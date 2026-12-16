@@ -260,7 +260,7 @@ async fn stale_backup_and_unrelated_completion_never_change_library() {
 #[tokio::test]
 #[ignore = "Live public catalog test with synthetic backup data. No personal history is sent."]
 async fn live_trakt_and_tvmaze_migration() {
-    let api = Api::new(&std::env::var("AIRLUME_TRAKT_CLIENT_ID").unwrap(), None).unwrap();
+    let api = Api::new(&std::env::var("TV_TIME_TRAKT_CLIENT_ID").unwrap(), None).unwrap();
     for fixture in [
         json!({"series":{"79257":[{"TVDB_ID":306329,"watchedAt":1680000000000_i64}]}}),
         json!({"settings":{"useTrakt_id":true},"series":{"1039":[{"displaycalendar":1},{"TRAKT_ID":65896,"watchedAt":1680000000000_i64}]}}),
@@ -290,17 +290,19 @@ async fn live_account_preview() {
     let session = trakt::saved().unwrap();
     let id = session.client_id.clone();
     let api = Api::new(&id, Some(session)).unwrap();
-    let target = std::path::PathBuf::from(std::env::var_os("AIRLUME_REVIEW_DIR").unwrap());
+    let target = std::path::PathBuf::from(std::env::var_os("TV_TIME_REVIEW_DIR").unwrap());
     assert!(!target.exists(), "Use a fresh preview directory");
     let (store, library) = Store::at(target.clone()).unwrap();
-    let library = if let Some(file) = std::env::var_os("AIRLUME_SEED_PATH") {
+    let library = if let Some(file) = std::env::var_os("TV_TIME_SEED_PATH") {
         migration::native(&std::fs::read(file).unwrap())
             .unwrap()
             .library
     } else {
         library
     };
-    let r = migration::preview(&api, library).await.unwrap();
+    let r = reconcile::preview(&api, library, &target, false)
+        .await
+        .unwrap();
     let mut issue_counts = std::collections::BTreeMap::new();
     for reason in &r.issues {
         let kind = reason
@@ -327,12 +329,16 @@ async fn live_account_preview() {
     );
     assert!(!r.library.shows.is_empty());
     store.save(&r.library).unwrap();
+    r.checkpoint().unwrap();
     drop(store);
-    let (_, reloaded) = Store::at(target).unwrap();
+    let (_, reloaded) = Store::at(target.clone()).unwrap();
     assert_eq!(reloaded.shows.len(), r.library.shows.len());
-    let repeated = migration::preview(&api, reloaded).await.unwrap();
+    let repeated = reconcile::preview(&api, reloaded, &target, true)
+        .await
+        .unwrap();
     println!("Second preview {}", repeated.summary);
     assert_eq!(repeated.upload.len(), 0);
+    assert!(repeated.removals.is_empty());
 }
 
 #[tokio::test]
@@ -373,14 +379,14 @@ async fn sync_fetches_new_episodes_without_losing_old_marks_or_repeating_the_fet
         library.merge(Show {
             id,
             name: "Tides".into(),
-            episodes: vec![airlume_core::Episode {
+            episodes: vec![tv_time_core::Episode {
                 id: ep,
                 season: 1,
                 number: Some(1),
                 title: "One".into(),
                 airs: None,
                 special: false,
-                marks: airlume_core::Marks {
+                marks: tv_time_core::Marks {
                     downloaded: true,
                     watched_at: None,
                 },
@@ -409,7 +415,7 @@ async fn inconsistent_optional_tvdb_fields_do_not_produce_duplicate_uploads() {
     library.merge(Show {
         id,
         name: "Tides".into(),
-        episodes: vec![airlume_core::Episode {
+        episodes: vec![tv_time_core::Episode {
             id: 101,
             season: 1,
             number: Some(1),
@@ -442,5 +448,301 @@ async fn inconsistent_optional_tvdb_fields_do_not_produce_duplicate_uploads() {
         assert_eq!(library.shows.len(), 1);
         let ep = &library.show(id).unwrap().episodes[0];
         assert!(ep.marks.watched_at.is_some() && ep.marks.downloaded);
+    }
+}
+
+mod reconciliation {
+    use super::*;
+    use std::{
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering::SeqCst},
+        },
+    };
+    const WATCHED: u8 = 1;
+    const COLLECTED: u8 = 2;
+    const NEW_PLAY: u8 = 4;
+    const RECOLLECTED: u8 = 8;
+
+    async fn setup(dir: &Path) -> (MockServer, Api, Arc<AtomicU8>, Library) {
+        let server = MockServer::start().await;
+        let api = mock_api(&server);
+        mock_catalog(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/users/settings"))
+            .and(header("authorization", "Bearer test-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"user":{"email":"private@example.org","ids":{"uuid":"one"}}}),
+            ))
+            .mount(&server)
+            .await;
+        let state = Arc::new(AtomicU8::new(WATCHED | COLLECTED));
+        for (route, kind) in [("watched", WATCHED), ("collection", COLLECTED)] {
+            let s = state.clone();
+            Mock::given(method("GET")).and(path(format!("/sync/{route}/shows"))).and(header("authorization","Bearer test-session"))
+                .respond_with(move|_:&wiremock::Request|{
+                    let mask=s.load(SeqCst);
+                    let ep=if kind==WATCHED {
+                        json!({"number":1,"plays":if mask & NEW_PLAY==0{1}else{2},"last_watched_at":"2025-05-18T15:00:00Z"})
+                    }else{
+                        json!({"number":1,"collected_at":if mask & RECOLLECTED==0{"2025-04-01T01:00:00Z"}else{"2025-06-01T01:00:00Z"}})
+                    };
+                    let data=if mask & kind==0 {json!([])} else{
+                        json!([{"show":{"title":"Tides","ids":{"tvdb":200}},"seasons":[{"number":1,"episodes":[ep]}]}])
+                    };
+                    ResponseTemplate::new(200).set_body_json(data)
+                }).mount(&server).await;
+        }
+        let review = reconcile::preview(&api, Library::default(), dir, false)
+            .await
+            .unwrap();
+        assert_eq!(review.upload.len(), 0);
+        assert!(!dir.join("trakt-comparison.json").exists());
+        review.checkpoint().unwrap();
+        let raw = std::fs::read_to_string(dir.join("trakt-comparison.json")).unwrap();
+        assert!(!raw.contains("private@example.org") && !raw.contains("test-session"));
+        (server, api, state, review.library)
+    }
+    async fn removals(server: &MockServer, state: &Arc<AtomicU8>, fail_collection: bool) {
+        for (route, kind) in [("history", WATCHED), ("collection", COLLECTED)] {
+            let s = state.clone();
+            let should_fail = fail_collection && kind == COLLECTED;
+            let remaining = AtomicU8::new(u8::from(should_fail));
+            let payload = json!({"shows":[{"ids":{"tvdb":200},"seasons":[{"number":1,"episodes":[{"number":1}]}]}]});
+            Mock::given(method("POST"))
+                .and(path(format!("/sync/{route}/remove")))
+                .and(header("authorization", "Bearer test-session"))
+                .and(body_json(payload))
+                .respond_with(move |_: &wiremock::Request| {
+                    if remaining.swap(0, SeqCst) == 1 {
+                        return ResponseTemplate::new(503);
+                    }
+                    s.fetch_and(!kind, SeqCst);
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"deleted":{"episodes":1,"movies":0},"not_found":{}}))
+                })
+                .expect(if should_fail { 2 } else { 1 })
+                .mount(server)
+                .await;
+        }
+    }
+    #[tokio::test]
+    async fn local_clear_survives_reopen_and_requires_explicit_send() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (server, api, state, mut library) = setup(dir).await;
+        library.shows[0].episodes[0].marks = Default::default();
+        Store::at(dir.into()).unwrap().0.save(&library).unwrap();
+        let (_, reloaded) = Store::at(dir.into()).unwrap();
+        let default = reconcile::preview(&api, reloaded.clone(), dir, false)
+            .await
+            .unwrap();
+        assert!(default.library.shows[0].episodes[0].marks.downloaded);
+        assert_eq!(default.upload.removal_count(), 0);
+        let local = reconcile::preview(&api, reloaded, dir, true).await.unwrap();
+        assert_eq!(local.removals.len(), 2);
+        assert_eq!(local.upload.removal_count(), 2);
+        local.checkpoint().unwrap();
+        let retry = reconcile::preview(&api, local.library, dir, true)
+            .await
+            .unwrap();
+        assert_eq!(retry.upload.removal_count(), 2);
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method.as_str() == "GET")
+        );
+        removals(&server, &state, false).await;
+        retry.upload.publish(&api).await.unwrap();
+        assert_eq!(state.load(SeqCst), 0);
+        let repeated = reconcile::preview(&api, retry.library, dir, true)
+            .await
+            .unwrap();
+        assert!(repeated.removals.is_empty());
+        assert_eq!(repeated.upload.len(), 0);
+    }
+    #[tokio::test]
+    async fn stale_changes_and_replays_cancel_removals() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (server, api, state, mut library) = setup(dir).await;
+        library.shows[0].episodes[0].marks = Default::default();
+        let before = reconcile::preview(&api, library.clone(), dir, true)
+            .await
+            .unwrap();
+        state.fetch_or(NEW_PLAY | RECOLLECTED, SeqCst);
+        assert!(
+            before
+                .upload
+                .publish(&api)
+                .await
+                .unwrap_err()
+                .contains("changed")
+        );
+        let fresh = reconcile::preview(&api, library, dir, true).await.unwrap();
+        assert_eq!(fresh.upload.len(), 0);
+        assert_eq!(fresh.issues.len(), 2);
+        assert!(fresh.library.shows[0].episodes[0].marks.downloaded);
+        assert!(
+            fresh.library.shows[0].episodes[0]
+                .marks
+                .watched_at
+                .is_some()
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method.as_str() == "GET")
+        );
+    }
+    #[tokio::test]
+    async fn partial_publish_retries_only_remaining_work() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (server, api, state, mut library) = setup(dir).await;
+        removals(&server, &state, true).await;
+        library.shows[0].episodes[0].marks = Default::default();
+        let before = reconcile::preview(&api, library, dir, true).await.unwrap();
+        before.checkpoint().unwrap();
+        assert!(before.upload.publish(&api).await.is_err());
+        assert_eq!(state.load(SeqCst), COLLECTED);
+        let retry = reconcile::preview(&api, before.library, dir, true)
+            .await
+            .unwrap();
+        assert_eq!(retry.upload.removal_count(), 1);
+        assert!(retry.removals[0].contains("collection"));
+        retry.checkpoint().unwrap();
+        retry.upload.publish(&api).await.unwrap();
+        assert_eq!(state.load(SeqCst), 0);
+        assert_eq!(
+            reconcile::preview(&api, retry.library, dir, true)
+                .await
+                .unwrap()
+                .upload
+                .len(),
+            0
+        );
+    }
+    #[tokio::test]
+    async fn re_following_a_series_never_clears_remote_history() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (_server, api, _, mut library) = setup(dir).await;
+        reconcile::forget(dir, 300).unwrap();
+        library.shows[0].episodes[0].marks = Default::default();
+        let fresh = reconcile::preview(&api, library, dir, true).await.unwrap();
+        assert_eq!(fresh.upload.len(), 0);
+        assert!(fresh.removals.is_empty());
+        assert!(fresh.library.shows[0].episodes[0].marks.downloaded);
+    }
+    #[tokio::test]
+    async fn refuse_incomplete_pagination_and_unconfirmed_removals() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sync/watched/shows"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-pagination-page-count", "2")
+                    .set_body_json(json!([])),
+            )
+            .mount(&server)
+            .await;
+        let err = mock_api(&server)
+            .rows("/sync/watched/shows")
+            .await
+            .unwrap_err();
+        assert!(err.contains("Incomplete"));
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (server, api, _, mut library) = setup(dir).await;
+        library.shows[0].episodes[0].marks.watched_at = None;
+        Mock::given(method("POST"))
+            .and(path("/sync/history/remove"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"deleted":{"episodes":1},"not_found":{}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let pending = reconcile::preview(&api, library, dir, true).await.unwrap();
+        pending.checkpoint().unwrap();
+        assert!(
+            pending
+                .upload
+                .publish(&api)
+                .await
+                .unwrap_err()
+                .contains("confirmed")
+        );
+        assert_eq!(
+            reconcile::preview(&api, pending.library, dir, true)
+                .await
+                .unwrap()
+                .upload
+                .removal_count(),
+            1
+        );
+    }
+    #[tokio::test]
+    async fn remote_deletions_only_clear_unchanged_local_marks_after_review() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (_server, api, state, mut library) = setup(dir).await;
+        state.store(0, SeqCst);
+        let additive = reconcile::preview(&api, library.clone(), dir, false)
+            .await
+            .unwrap();
+        assert_eq!(additive.upload.len(), 2);
+        let pending = reconcile::preview(&api, library.clone(), dir, true)
+            .await
+            .unwrap();
+        assert_eq!(pending.removals.len(), 2);
+        assert_eq!(pending.upload.len(), 0);
+        assert_eq!(
+            pending.library.shows[0].episodes[0].marks,
+            Default::default()
+        );
+        assert!(library.shows[0].episodes[0].marks.downloaded);
+        library.shows[0].episodes[0].marks.watched_at = Some(Utc::now());
+        let altered = reconcile::preview(&api, library, dir, true).await.unwrap();
+        assert_eq!(altered.issues.len(), 1);
+        assert_eq!(altered.removals.len(), 1);
+        assert_eq!(altered.upload.history.len(), 1);
+    }
+    #[tokio::test]
+    async fn refuse_cross_account_removals_and_reset_after_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (_server, api, _, library) = setup(dir).await;
+        let other = MockServer::start().await;
+        get(
+            &other,
+            "/users/settings",
+            json!({"user":{"ids":{"uuid":"two"}}}),
+        )
+        .await;
+        for route in ["/sync/watched/shows", "/sync/collection/shows"] {
+            get(&other, route, json!([])).await;
+        }
+        let result = reconcile::preview(&mock_api(&other), library.clone(), dir, true).await;
+        assert!(result.unwrap_err().contains("regular sync"));
+        let raw = serde_json::to_vec(&json!({"version":1,"library":library})).unwrap();
+        let restored = reconcile::import(&api, library, &raw, dir).await.unwrap();
+        assert!(dir.join("trakt-comparison.json").is_file());
+        restored.checkpoint().unwrap();
+        assert!(!dir.join("trakt-comparison.json").exists());
+        assert!(
+            reconcile::preview(&api, restored.library, dir, true)
+                .await
+                .is_err()
+        );
     }
 }

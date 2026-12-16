@@ -1,5 +1,6 @@
 use super::*;
-use crate::integrations::{Event as E, msg};
+use crate::integrations::{Event as E, Selection, msg};
+use crate::sources::Engine;
 use crate::transfers::{Command, Input, Kind};
 use iced::widget::column;
 
@@ -8,7 +9,6 @@ fn control<'a>(label: &str, event: E, enabled: bool, primary: bool) -> Button<'a
         label,
         enabled.then(|| msg(event)),
         if primary { FIRE } else { CONTROL },
-        INK,
     )
 }
 
@@ -16,19 +16,20 @@ fn field<'a>(hint: &str, value: &str) -> TextInput<'a, Msg> {
     text_input(hint, value)
         .size(15)
         .padding([10, 14])
-        .style(|_, status| {
+        .style(|t, status| {
+            let p = Colors::of(t);
             let border = iced::border::rounded(14);
             text_input::Style {
-                background: CONTROL.into(),
+                background: p.control.into(),
                 border: match status {
-                    text_input::Status::Focused { .. } => border.width(1.5).color(INK),
-                    text_input::Status::Hovered => border.width(1).color(MUTED),
+                    text_input::Status::Focused { .. } => border.width(1.5).color(p.ink),
+                    text_input::Status::Hovered => border.width(1).color(p.muted),
                     _ => border,
                 },
-                value: INK,
-                icon: MUTED,
-                placeholder: MUTED,
-                selection: MUTED.scale_alpha(0.3),
+                value: p.ink,
+                icon: p.muted,
+                placeholder: p.muted,
+                selection: p.muted.scale_alpha(0.3),
             }
         })
 }
@@ -37,7 +38,7 @@ fn card<'a>(body: Column<'a, Msg>) -> Ui<'a> {
     container(body.spacing(16).width(Fill))
         .padding(24)
         .width(Fill)
-        .style(|_| bg(CARD).border(iced::border::rounded(28)))
+        .style(|t| bg(Colors::of(t).card).border(iced::border::rounded(28)))
         .into()
 }
 
@@ -54,7 +55,7 @@ fn page<'a>(name: &str, content: Column<'a, Msg>) -> Ui<'a> {
     let header = row![
         title(name),
         space().width(Fill),
-        action("Done", Some(Msg::Go(Page::Schedule)), CARD, INK)
+        action("Done", Some(Msg::Go(Page::Schedule)), CARD)
     ]
     .align_y(Center);
     let inner = column![header, content.spacing(16)]
@@ -64,7 +65,7 @@ fn page<'a>(name: &str, content: Column<'a, Msg>) -> Ui<'a> {
     container(scroll_area(container(inner).center_x(Fill).padding([20, 32])).height(Fill))
         .width(Fill)
         .height(Fill)
-        .style(|_| bg(PAPER))
+        .style(|t| bg(Colors::of(t).paper))
         .into()
 }
 
@@ -74,9 +75,11 @@ impl App {
         let idle = s.busy.is_none() && s.preview.is_none();
         let mut content = column![];
         if let Some(wait) = s.busy {
-            let mut progress = row![text(wait).size(15), space().width(Fill)].align_y(Center);
+            let mut progress = row![note(wait).width(Fill)].align_y(Center).spacing(12);
             if s.code.is_some() {
                 progress = progress.push(ghost("Cancel", msg(E::Cancel)));
+            } else if s.preview.is_none() {
+                progress = progress.push(skeleton(146, 12, 6.));
             }
             content = content.push(progress);
         } else if !s.status.is_empty() {
@@ -85,16 +88,27 @@ impl App {
         if let Some(review) = &s.preview {
             let mut changes = column![heading("Review changes"), text(&review.summary).size(16)];
             let uploads = review.upload.len();
-            if uploads > 0 {
+            let removals = review.upload.removal_count();
+            if removals > 0 {
+                changes=changes.push(text(format!("{removals} removals from Trakt. Removing a watched episode clears every recorded play of that episode.")).color(self.colors().accent).size(15));
+            }
+            if uploads > removals {
                 changes = changes.push(note(format!(
-                    "You can add {} watches and {} collection entries to Trakt. Existing entries stay intact.",
-                    review.upload.history.len(), review.upload.collection.len()
+                    "You can add {} watches and {} collection entries to Trakt.",
+                    review.upload.history.len(),
+                    review.upload.collection.len()
                 )));
             }
-            if !review.changed.is_empty() || !review.issues.is_empty() {
+            if !review.changed.is_empty()
+                || !review.issues.is_empty()
+                || !review.removals.is_empty()
+            {
                 let mut list = column![].spacing(8);
+                for entry in &review.removals {
+                    list = list.push(text(entry).size(14));
+                }
                 for issue in review.issues.iter().take(100) {
-                    list = list.push(text(issue).size(14).color(ACCENT));
+                    list = list.push(text(issue).size(14).color(self.colors().accent));
                 }
                 if review.issues.len() > 100 {
                     list = list.push(note(
@@ -115,14 +129,18 @@ impl App {
             .spacing(10);
             if uploads > 0 {
                 actions = actions.push(control(
-                    "Apply and send to Trakt",
+                    if removals > 0 {
+                        "Send including removals"
+                    } else {
+                        "Apply and send to Trakt"
+                    },
                     E::Apply(true),
                     true,
                     true,
                 ));
             }
-            changes = changes.push(actions.push(ghost("Cancel", msg(E::Discard))));
-            return page("Sync & backups", content.push(card(changes)));
+            changes = changes.push(actions.push(ghost("Cancel", msg(E::Discard))).wrap());
+            return content.spacing(12).push(changes.spacing(12)).into();
         }
 
         let mut trakt = column![];
@@ -140,26 +158,56 @@ impl App {
                 );
         } else if s.token.is_some() {
             trakt = trakt
-                .push(heading("Trakt").push(text("Connected").font(SEMIBOLD).size(14).color(LAGOON)))
-                .push(note("Compare watched episodes and your collection. Review every change before you apply it."))
-                .push(row![
-                    control("Review sync", E::Sync, idle, true),
-                    control("Disconnect", E::Disconnect, idle, false)
-                ].spacing(10));
+                .push(
+                    heading("Trakt").push(
+                        text("Connected")
+                            .font(SEMIBOLD)
+                            .size(14)
+                            .color(self.colors().lagoon),
+                    ),
+                )
+                .push(note(
+                    "Review watches and your collection before applying changes.",
+                ))
+                .push(
+                    row![
+                        control("Review sync", E::Sync, idle, true),
+                        control("Review removals", E::SyncRemovals, idle, false),
+                        control("Disconnect", E::Disconnect, idle, false)
+                    ]
+                    .spacing(10),
+                );
             if let Some(time) = &s.last_sync {
                 trakt = trakt.push(note(format!("Last upload   {time}")));
             }
         } else {
             trakt = trakt
                 .push(heading("Trakt"))
-                .push(note("Enter your public client ID to sign in through your browser, or load a saved session."))
-                .push(field("Public client ID", &s.client_id)
-                    .on_input_maybe(idle.then_some(|v|msg(E::ClientId(v))))
-                    .on_submit_maybe((idle && !s.client_id.is_empty()).then(|| msg(E::Device))))
-                .push(row![
-                    control("Connect Trakt", E::Device, idle && !s.client_id.is_empty(), !s.client_id.is_empty()),
-                    control("Use saved session", E::RecoverLogin, idle, s.client_id.is_empty())
-                ].spacing(10));
+                .push(note(
+                    "Sign in with a public client ID or use your saved session.",
+                ))
+                .push(
+                    field("Public client ID", &s.client_id)
+                        .on_input_maybe(idle.then_some(|v| msg(E::ClientId(v))))
+                        .on_submit_maybe((idle && !s.client_id.is_empty()).then(|| msg(E::Device))),
+                )
+                .push(
+                    row![
+                        control(
+                            "Connect Trakt",
+                            E::Device,
+                            idle && !s.client_id.is_empty(),
+                            !s.client_id.is_empty()
+                        ),
+                        control(
+                            "Use saved session",
+                            E::RecoverLogin,
+                            idle,
+                            s.client_id.is_empty()
+                        )
+                    ]
+                    .spacing(10),
+                );
         }
 
         let files = column![
@@ -174,38 +222,37 @@ impl App {
                 )
                 .text_size(14)
                 .padding([9, 12])
-                .style(|_, _| menu_style())
+                .style(|t, _| menu_style(t))
             ]
             .align_y(Center),
-            note(
-                "While Airlume is open, save one copy per period in Recovery. Copies stay there until you remove them."
-            ),
-            text(&self.backups.status).color(ACCENT).size(14).height(
-                if self.backups.status.is_empty() {
+            note("Scheduled copies run while TV Time is open."),
+            text(&self.backups.status)
+                .color(self.colors().accent)
+                .size(14)
+                .height(if self.backups.status.is_empty() {
                     iced::Length::Fixed(0.)
                 } else {
                     iced::Shrink
-                }
-            ),
-            note(
-                "Import DuckieTV history or restore an Airlume backup. Backups exclude passwords and tokens."
-            ),
+                }),
+            note("Import DuckieTV or TV Time history. Exports exclude credentials."),
             row![
                 control("Import backup…", E::Import, idle, false),
                 control("Export…", E::Export, idle, false),
                 space().width(Fill),
-                ghost("Show recovery copies", msg(E::OpenRecovery))
+                ghost("Recovery folder", msg(E::OpenRecovery))
             ]
             .spacing(10)
             .align_y(Center)
         ];
-        page(
-            "Sync & backups",
-            content.push(card(trakt)).push(card(files)),
-        )
+        content
+            .spacing(16)
+            .push(trakt.spacing(12))
+            .push(container(space().height(1).width(Fill)).style(|t| bg(Colors::of(t).line)))
+            .push(files.spacing(10))
+            .into()
     }
 
-    fn client_card(&self) -> Ui<'_> {
+    pub(super) fn client_fields(&self) -> Column<'_, Msg> {
         let s = &self.services;
         let ready = !s.job_pending;
         let cfg = &s.config;
@@ -220,13 +267,18 @@ impl App {
                 .push(
                     text(cfg.kind.to_string())
                         .size(14)
-                        .color(LAGOON)
+                        .color(self.colors().lagoon)
                         .font(SEMIBOLD),
                 )
                 .push(ghost(
                     if compact { "Edit" } else { "Close" },
                     msg(E::EditClient),
                 ));
+        }
+        // A background queue poll also sets job_pending. Keep live rows and
+        // the connected status steady while that request is in flight.
+        if !s.connected && s.job_pending && s.jobs.is_empty() {
+            top = top.push(skeleton(122, 14, 7.));
         }
         let mut fields = column![top];
         if !compact {
@@ -235,13 +287,7 @@ impl App {
                     pick_list(Kind::ALL.as_slice(), Some(cfg.kind), |k| msg(E::Client(k)))
                         .text_size(15)
                         .padding([10, 14])
-                        .style(|_, _| pick_list::Style {
-                            background: CONTROL.into(),
-                            border: iced::border::rounded(14),
-                            text_color: INK,
-                            placeholder_color: MUTED,
-                            handle_color: MUTED
-                        }),
+                        .style(|t, _| menu_style(t)),
                     field("Server URL", &cfg.host).on_input(|v| msg(E::Host(v)))
                 ]
                 .spacing(10)
@@ -257,7 +303,7 @@ impl App {
             )
             .secure(true)
             .on_input(|v| msg(E::Password(v)));
-            if matches!(cfg.kind, Kind::Qbit | Kind::Transmission) {
+            if !matches!(cfg.kind, Kind::Aria | Kind::Deluge) {
                 fields = fields.push(
                     row![
                         field("Username", &cfg.user).on_input(|v| msg(E::User(v))),
@@ -302,11 +348,11 @@ impl App {
         }
         fields = fields.push(actions);
         if !s.job_error.is_empty() {
-            fields = fields.push(text(&s.job_error).color(ACCENT).size(14));
+            fields = fields.push(text(&s.job_error).color(self.colors().accent).size(14));
         } else if !compact && !s.job_note.is_empty() {
             fields = fields.push(note(&s.job_note));
         }
-        card(fields)
+        fields
     }
 
     fn search_fields<'a>(&'a self, mut body: Column<'a, Msg>) -> Column<'a, Msg> {
@@ -321,22 +367,36 @@ impl App {
                 .spacing(6)
                 .width(Fill)
         };
-        let ready = !s.job_pending
-            && !s.searching
-            && !source.url.trim().is_empty()
-            && !s.term.trim().is_empty();
-        body = body
-            .push(note(
-                "Use a Torznab feed with magnet links for content you have permission to download.",
+        let ready =
+            !s.job_pending && !s.searching && source.configured() && !s.term.trim().is_empty();
+        // Resolving a selection or showing the save dialog also sets
+        // searching. Only the initial result list needs placeholders.
+        let awaiting_results = s.searching
+            && !s.term.trim().is_empty()
+            && s.results.is_empty()
+            && s.search_note.is_empty();
+        let mut source_row = row![
+            pick_list(Engine::ALL.as_slice(), Some(source.engine), |engine| msg(
+                E::Engine(engine)
             ))
-            .push(
-                row![
+            .style(|theme, _| menu_style(theme))
+            .padding([10, 14])
+            .text_size(14)
+        ]
+        .spacing(10)
+        .align_y(Center);
+        if source.engine == Engine::Torznab {
+            source_row = source_row
+                .push(
                     editable("url", "Torznab API URL", &source.url)
                         .width(iced::Length::FillPortion(2)),
-                    editable("key", "API key", &source.key).secure(true)
-                ]
-                .spacing(10),
-            );
+                )
+                .push(editable("key", "API key", &source.key).secure(true));
+        } else {
+            source_row =
+                source_row.push(note("Search only for content you can legally download.").size(13))
+        }
+        body = body.push(source_row);
         if s.filters {
             body = body
                 .push(row![
@@ -349,7 +409,28 @@ impl App {
                     number("max","Maximum MB",source.max_mb),
                     number("delay","Extra delay (min)",source.delay)
                 ].spacing(10))
-                .push(note("Zero removes a limit. Automatic searches start one hour after airtime plus any delay. Enable each show for this session in its details. Changing filters or credentials turns automation off."));
+                .push(note("Zero removes a limit. Automatic searches wait for runtime plus any delay. Enable each show for this session in its details. Changes disable automation."))
+                .push(self.rule_editor());
+            if let Some((id, _)) = s.target
+                && s.config.kind.supports_folder()
+            {
+                let dest = s.source.rules.get(&id).map(|r| &r.destination);
+                let mut fields = row![
+                    field(
+                        "Client folder for this show",
+                        dest.map_or("", |d| d.folder.as_str())
+                    )
+                    .on_input(move |v| msg(E::Destination(id, false, v)))
+                ]
+                .spacing(10);
+                if s.config.kind == Kind::Qbit {
+                    fields = fields.push(
+                        field("Category", dest.map_or("", |d| d.category.as_str()))
+                            .on_input(move |v| msg(E::Destination(id, true, v))),
+                    );
+                }
+                body = body.push(fields);
+            }
         }
         body = body.push(
             row![
@@ -362,7 +443,7 @@ impl App {
                     false
                 ),
                 control(
-                    if s.searching {
+                    if awaiting_results {
                         "Searching…"
                     } else {
                         "Search"
@@ -375,33 +456,66 @@ impl App {
             .align_y(Center)
             .spacing(10),
         );
-        if !s.search_note.is_empty() {
+        if awaiting_results {
+            for width in [276, 214] {
+                body = body.push(
+                    row![
+                        column![skeleton(width, 13, 7.), skeleton(126, 10, 5.)]
+                            .spacing(8)
+                            .width(Fill),
+                        skeleton(106, 36, 18.)
+                    ]
+                    .height(42)
+                    .align_y(Center),
+                );
+            }
+        } else if !s.search_note.is_empty() {
             body = body.push(note(&s.search_note));
         }
-        for hit in &s.results {
+        if source.engine != Engine::Torznab && s.results.iter().any(|v| v.torrent.is_empty()) {
+            body = body.push(
+                note("Saving a magnet as a file requests its info hash from iTorrents.").size(13),
+            )
+        }
+        let idle = !s.searching && !s.job_pending;
+        for (index, hit) in s.results.iter().enumerate() {
             let size = if hit.bytes == 0 {
-                "Unknown size".into()
+                "Unknown size".to_string()
             } else {
                 format!("{:.1} MB", hit.bytes as f64 / 1_000_000.)
             };
-            body = body.push(
-                row![
-                    column![
-                        text(&hit.title).size(15),
-                        note(format!("{} seeders   ·   {size}", hit.seeds))
-                    ]
-                    .width(Fill)
-                    .spacing(4),
-                    control(
-                        "Add",
-                        E::Run(Command::Add(Input::Magnet(hit.magnet.clone()))),
-                        s.connected && !s.job_pending,
-                        false
-                    )
+            let label = if !hit.magnet.is_empty() {
+                "Add magnet"
+            } else if !hit.torrent.is_empty() {
+                "Add file"
+            } else {
+                "Add"
+            };
+            let mut item = row![
+                column![
+                    text(&hit.title).size(15),
+                    note(format!("{} seeders   ·   {size}", hit.seeds))
                 ]
-                .spacing(12)
-                .align_y(Center),
-            );
+                .width(Fill)
+                .spacing(4)
+            ]
+            .spacing(8)
+            .align_y(Center);
+            if !hit.torrent.is_empty() || hit.origin.is_some() {
+                item = item.push(control(
+                    "Save .torrent",
+                    E::SelectResult(s.search_epoch, index, Selection::Save),
+                    idle,
+                    false,
+                ));
+            }
+            item = item.push(control(
+                label,
+                E::SelectResult(s.search_epoch, index, Selection::Add),
+                s.connected && idle,
+                false,
+            ));
+            body = body.push(item);
         }
         body
     }
@@ -409,7 +523,7 @@ impl App {
     pub(super) fn transfers(&self) -> Ui<'_> {
         let s = &self.services;
         let ready = !s.job_pending;
-        let mut content = column![self.client_card()];
+
         let mut input = column![
             heading(if s.show_source {
                 "Search indexer"
@@ -461,7 +575,11 @@ impl App {
         if !s.auto_note.is_empty() {
             input = input.push(note(&s.auto_note));
         }
-        content = content.push(card(input));
+        let mut content = if s.show_source {
+            column![card(input), card(self.client_fields())]
+        } else {
+            column![card(self.client_fields()), card(input)]
+        };
         if s.connected {
             let mut jobs = column![heading("Transfers")];
             if s.jobs.is_empty() {
@@ -494,6 +612,7 @@ impl App {
                 jobs = jobs.push(
                     row![
                         summary,
+                        control("Files", E::Files(job.id.clone()), ready, false),
                         control(
                             if job.paused { "Resume" } else { "Pause" },
                             E::Run(Command::Set(job.id.clone(), job.paused)),
@@ -504,9 +623,112 @@ impl App {
                     .spacing(16)
                     .align_y(Center),
                 );
+                if let Some((_, files)) = s.files.as_ref().filter(|(key, _)| key == &job.id) {
+                    let mut contents = column![].spacing(6);
+                    if files.is_empty() {
+                        contents = contents.push(note("File list unavailable or still loading."));
+                    }
+                    for file in files {
+                        contents = contents.push(
+                            row![
+                                text(&file.name).size(14).width(Fill),
+                                meta(format!(
+                                    "{:.1} MB · {:.0}%",
+                                    file.size as f64 / 1e6,
+                                    file.progress * 100.
+                                ))
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                    jobs = jobs.push(scroll_area(contents).height(114));
+                    jobs = jobs.push(if s.removing.as_ref() == Some(&job.id) {
+                        row![
+                            note("Remove from queue and keep files?"),
+                            space().width(Fill),
+                            control("Cancel", E::AskRemove(None), true, false),
+                            control("Remove", E::ConfirmRemove(job.id.clone()), ready, true)
+                        ]
+                        .align_y(Center)
+                        .spacing(8)
+                    } else {
+                        row![control(
+                            "Remove from queue…",
+                            E::AskRemove(Some(job.id.clone())),
+                            ready,
+                            false
+                        )]
+                    });
+                }
             }
             content = content.push(card(jobs));
         }
         page("Downloads", content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_test::Simulator;
+
+    fn inspect(app: &App, name: &str, label: &'static str) {
+        let mut screen = Simulator::with_size(
+            iced::Settings {
+                default_font: BODY,
+                fonts: vec![GEIST.into(), GEIST_BOLD.into(), GEIST_SEMIBOLD.into()],
+                ..Default::default()
+            },
+            app.window,
+            app.view(),
+        );
+        screen.find(label).unwrap();
+        if let Some(dir) = std::env::var_os("TV_TIME_SCREENSHOTS") {
+            let folder = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&folder).unwrap();
+            assert!(
+                screen
+                    .snapshot(&theme(app))
+                    .unwrap()
+                    .matches_image(folder.join(name))
+                    .unwrap()
+            );
+        }
+    }
+    #[test]
+    fn compact_loading_states_leave_existing_content_available() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(temp.path().into()));
+        app.window = Size::new(820., 590.);
+        app.settings = Some(Section::Sync);
+        app.services.client_id.clear();
+        app.services.busy = Some("Reading backup and matching shows…");
+        inspect(
+            &app,
+            "backup-progress",
+            "Reading backup and matching shows…",
+        );
+        app.services.busy = Some("Waiting for authorization…");
+        app.services.code = Some("TEST123".into());
+        inspect(&app, "authorization", "TEST123");
+        app.services = Default::default();
+        app.page = Page::Transfers;
+        app.settings = None;
+        app.services.job_pending = true;
+        inspect(&app, "connecting", "Connecting…");
+        app.services.job_pending = false;
+        app.services.show_source = true;
+        app.services.searching = true;
+        app.services.term = "Northbound S01E01".into();
+        app.services.source.engine = Engine::Nyaa;
+        inspect(&app, "search-progress", "Searching…");
+        app.display.appearance = crate::appearance::Appearance::Light;
+        inspect(&app, "search-progress-light", "Searching…");
+        app.services.results.push(indexer::Candidate {
+            title: "Northbound S01E01".into(),
+            ..Default::default()
+        });
+        app.services.search_note = "Checking transfer…".into();
+        inspect(&app, "checking-transfer", "Northbound S01E01");
     }
 }

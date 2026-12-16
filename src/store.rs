@@ -1,4 +1,3 @@
-use airlume_core::Library;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::io::{BufWriter, Write};
@@ -8,6 +7,7 @@ use std::{
     path::PathBuf,
 };
 use tempfile::NamedTempFile;
+use tv_time_core::Library;
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -21,7 +21,8 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> Result<(Self, Library), String> {
-        let dir = std::env::var_os("AIRLUME_DATA_DIR")
+        let dir = std::env::var_os("TV_TIME_DATA_DIR")
+            .or_else(|| std::env::var_os("AIRLUME_DATA_DIR"))
             .map(PathBuf::from)
             .or_else(|| {
                 ProjectDirs::from("tv", "airlume", "desktop").map(|p| p.data_local_dir().to_owned())
@@ -39,7 +40,7 @@ impl Store {
             .open(dir.join("library.lock"))
             .map_err(|e| e.to_string())?;
         lock.try_lock().map_err(
-            |_| "Cannot lock this library. Close any other Airlume window and try again.",
+            |_| "Cannot lock this library. Close any other TV Time window and try again.",
         )?;
         let path = dir.join("library.json");
         let library = match fs::read(&path) {
@@ -85,7 +86,7 @@ impl Store {
         let path = self.dir.join("Recovery");
         fs::create_dir_all(&path)?;
         let dest = path.join(format!(
-            "Airlume-{}.json",
+            "TV Time-{}.json",
             chrono::Utc::now().format("%Y%m%d-%H%M%S-%f")
         ));
         Self::export(&dest, library)?;

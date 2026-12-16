@@ -1,0 +1,281 @@
+//! Entirely synthetic HTML and metainfo. These tests never contact a public provider.
+use super::*;
+use Engine::*;
+use std::{cell::RefCell, collections::VecDeque};
+
+const TITLE: &str = "Local Fixture S01E02";
+const INFO: &[u8] =
+    b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+fn hash() -> String {
+    Input::File(INFO.to_vec()).hash().unwrap()
+}
+
+#[derive(Default)]
+struct Script(RefCell<VecDeque<(String, bool, Vec<u8>)>>);
+impl Script {
+    fn page(&self, url: &Url, doc: impl AsRef<str>) {
+        self.0
+            .borrow_mut()
+            .push_back((url.to_string(), false, doc.as_ref().as_bytes().to_vec()))
+    }
+    fn torrent(&self, url: &str, data: &[u8]) {
+        self.0
+            .borrow_mut()
+            .push_back((url.to_string(), true, data.to_vec()))
+    }
+    fn done(&self) {
+        assert!(self.0.borrow().is_empty())
+    }
+}
+impl transport::Fetch for Script {
+    async fn get(&self, _: Engine, url: &Url, file: bool) -> Outcome<Vec<u8>> {
+        let (expected, kind, bytes) = self
+            .0
+            .borrow_mut()
+            .pop_front()
+            .expect("unexpected source request");
+        assert_eq!(url.as_str(), expected);
+        assert_eq!(file, kind);
+        Ok(bytes)
+    }
+}
+
+fn listing(engine: Engine) -> String {
+    let hash = hash();
+    let link = format!("<a href='magnet:?xt=urn:btih:{hash}&amp;dn=Fixture'>Magnet</a>");
+    let row = match engine {
+        Torznab => panic!("Separate Torznab fixtures"),
+        ThePirateBay => format!(
+            "<table id='searchResult'><tr><td></td><td><div><a class='detLink'>{TITLE}</a></div>{link}<div class='detDesc'>Uploaded 5 minutes ago, Size 2 MiB, example</div></td><td>12</td></tr></table>"
+        ),
+        X1337 => format!(
+            "<table><tr><td class='coll-1'><a>Category</a><a href='/torrent/17/'>{TITLE}</a></td><td class='coll-2'>12</td><td class='coll-4'>2 MiB<span>4</span></td></tr></table>"
+        ),
+        ETag => format!(
+            "<table><tr class='tl-1'><td><a href='/torrent/17/'>{TITLE}</a>{link}</td><td>2 MiB</td><td class='sy'>12</td><td></td><td></td></tr></table>"
+        ),
+        FileMood => format!(
+            "<table><tr><td><a class='btn-success' title='{TITLE}' href='/fixture-{hash}-.html'>Details</a></td><td class='dn-size'>2 MiB</td><td class='dn-status'>12/3</td></tr></table>"
+        ),
+        Idope => format!(
+            "<div class='resultdiv'><div class='resultdivtopname'>{TITLE}</div><div class='resultdivbottonseed'>12</div><div class='resultdivbottonlength'>2 MiB</div><span class='hideinfohash'>{hash}</span></div>"
+        ),
+        KATws => format!(
+            "<table class='data'><tr id='entry'><td><a class='cellMainLink'>{TITLE}</a><a href='/link?url=magnet%3A%3Fxt%3Durn%3Abtih%3A{hash}' data-download=''>Link</a></td><td>2 MiB</td><td></td><td>12</td></tr></table>"
+        ),
+        Knaben => format!(
+            "<table><tr data-id='17'><td></td><td><a href='magnet:?xt=urn:btih:{hash}'>{TITLE}</a></td><td>2 MiB</td><td></td><td>12</td></tr></table>"
+        ),
+        LimeTorrents => format!(
+            "<table><tr bgcolor='#FFFFFE'><td><div><a></a><a href='/example-torrent-17.html'>{TITLE}</a></div></td><td></td><td>2 MiB</td><td>12</td></tr></table>"
+        ),
+        Nyaa => format!(
+            "<table><tr><td></td><td><a>1 comment</a><a href='/view/17'>{TITLE}</a></td><td><a href='/download/17.torrent'>File</a>{link}</td><td>2 MiB</td><td></td><td>12</td></tr></table>"
+        ),
+        ShowRSS => format!(
+            "<ul class='user-timeline'><li><a href='magnet:?xt=urn:btih:{hash}'>{TITLE}</a></li></ul>"
+        ),
+        TheRarbg => format!(
+            "<table><tr class='list-entry'><td><a href='/post-detail/17'>{TITLE}</a></td><td class='se'>12</td><td class='s'>2 MiB</td></tr></table>"
+        ),
+        TorrentDownloads => format!(
+            "<div class='grey_bar3'><p><a href='/torrent/17/'>{TITLE}</a></p><span></span><span></span><span>12</span><span>2 MiB</span></div>"
+        ),
+        Uindex => format!(
+            "<table class='sr-table'><tr><td><a href='/details.php?id=17'>{TITLE}</a>{link}</td><td class='sr-col-seeders'>12</td><td class='sr-col-size'>2 MiB</td></tr></table>"
+        ),
+    };
+    format!("<html><head><base href='https://example.invalid/'></head><body>{row}</body></html>")
+}
+
+fn detail(engine: Engine) -> String {
+    let scope = match engine {
+        X1337 => "no-top-radius",
+        TheRarbg => "dl",
+        TorrentDownloads => "inner_container",
+        LimeTorrents => "torrentinfo",
+        _ => panic!(),
+    };
+    let hash = hash();
+    let file = match engine {
+        X1337 => format!("<a href='https://itorrents.net/torrent/{hash}.torrent'>File</a>"),
+        TorrentDownloads => {
+            format!("<a href='http://itorrents.org/torrent/{hash}.torrent?title=private'>File</a>")
+        }
+        LimeTorrents => "<a href='/dl/file.torrent'>File</a>".into(),
+        _ => String::new(),
+    };
+    format!(
+        "<div class='{scope}'><ul><li><a href='magnet:?xt=urn:btih:{hash}'>Magnet</a>{file}</li></ul></div>"
+    )
+}
+
+#[tokio::test]
+async fn all_native_profiles_search_then_resolve_magnet_and_verified_file() {
+    assert_eq!(Engine::ALL.len(), 14);
+    for engine in Engine::ALL.into_iter().filter(|v| *v != Torznab) {
+        let script = Script::default();
+        let search = engine.search_url(TITLE).unwrap();
+        if engine == ShowRSS {
+            script.page(&search,"<select><option value='2'>Local</option><option value='7'>Local Fixture</option></select>");
+            script.page(&search.join("/browse/7").unwrap(), listing(engine));
+        } else {
+            script.page(&search, listing(engine))
+        }
+        let hits = engine
+            .search_with(TITLE, &script)
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"));
+        script.done();
+        assert_eq!(hits.len(), 1, "{engine}");
+        let item = &hits[0];
+        assert_eq!(item.origin, Some(engine));
+        assert_eq!(item.title, TITLE, "{engine}");
+        if engine != ShowRSS {
+            assert_eq!(item.seeds, 12, "{engine}");
+            assert_eq!(item.bytes, 2 * 1024 * 1024, "{engine}");
+        }
+        let expected = hash();
+        for prefer_file in [false, true] {
+            if engine.needs_details() {
+                assert!(item.magnet.is_empty() && item.torrent.is_empty());
+                script.page(&Url::parse(&item.detail).unwrap(), detail(engine));
+            }
+            if prefer_file {
+                let target = match engine {
+                    Nyaa => "https://nyaa.si/download/17.torrent".to_owned(),
+                    X1337 => format!("https://itorrents.net/torrent/{expected}.torrent"),
+                    LimeTorrents => "https://www.limetorrents.fun/dl/file.torrent".to_owned(),
+                    TorrentDownloads => format!("https://itorrents.org/torrent/{expected}.torrent"),
+                    _ => cache_url(&expected),
+                };
+                script.torrent(&target, INFO);
+            }
+            let input = resolve_with(item, prefer_file, &script)
+                .await
+                .unwrap_or_else(|e| panic!("{engine}: {e}"));
+            assert_eq!(input.hash().unwrap(), expected, "{engine}");
+            assert_eq!(matches!(input, Input::File(_)), prefer_file);
+            script.done();
+        }
+    }
+}
+#[test]
+fn query_cannot_change_origin_or_add_parameters() {
+    assert_eq!(Engine::default(), Torznab);
+    for engine in Engine::ALL.into_iter().skip(1) {
+        let url = engine.search_url("Fixture /?a=b&injected=true #x").unwrap();
+        assert_eq!(url.origin(), engine.base().unwrap().origin());
+        assert!(!url.query_pairs().any(|(k, _)| k == "injected"));
+        assert!(url.fragment().is_none());
+        assert!(engine.search_url(" ").is_err());
+    }
+}
+#[tokio::test]
+async fn unavailable_pages_do_not_trigger_requests_to_other_sites() {
+    let script = Script::default();
+    let engine = ThePirateBay;
+    let url = engine.search_url(TITLE).unwrap();
+    script.page(&url, "<html><body>Sign in to continue</body></html>");
+    assert!(engine.search_with(TITLE, &script).await.is_err());
+    script.page(&url, "<html><body>No results</body></html>");
+    assert!(engine.search_with(TITLE, &script).await.unwrap().is_empty());
+    let bad = Candidate {
+        origin: Some(X1337),
+        detail: "https://elsewhere.invalid/post".into(),
+        ..Default::default()
+    };
+    assert!(resolve_with(&bad, true, &script).await.is_err());
+    script.done();
+}
+#[tokio::test]
+async fn mismatched_file_or_changed_detail_never_falls_back() {
+    let script = Script::default();
+    let url = "https://nyaa.si/download/17.torrent";
+    let mut hit = Candidate {
+        origin: Some(Nyaa),
+        torrent: url.into(),
+        magnet: format!("magnet:?xt=urn:btih:{}", "b".repeat(40)),
+        ..Default::default()
+    };
+    script.torrent(url, INFO);
+    assert!(resolve_with(&hit, true, &script).await.is_err());
+    hit.origin = Some(X1337);
+    hit.torrent.clear();
+    hit.detail = "https://1337x.to/torrent/17/".into();
+    script.page(&Url::parse(&hit.detail).unwrap(), detail(X1337));
+    assert!(resolve_with(&hit, true, &script).await.is_err());
+    script.done();
+}
+
+#[tokio::test]
+async fn showrss_filters_the_selected_episode_and_handles_the_multiplication_sign() {
+    let script = Script::default();
+    assert!(ShowRSS.search_with("Local Fixture", &script).await.is_err());
+    let url = ShowRSS.search_url(TITLE).unwrap();
+    script.page(
+        &url,
+        "<select><option value='18'>Local Fixture</option></select>",
+    );
+    let body =
+        listing(ShowRSS).replace("S01E02", "1×02") + &listing(ShowRSS).replace("S01E02", "1×020");
+    script.page(&url.join("/browse/18").unwrap(), body);
+    let results = ShowRSS.search_with(TITLE, &script).await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, TITLE);
+    script.done();
+}
+
+#[tokio::test]
+async fn direct_file_only_result_never_requires_a_magnet() {
+    let script = Script::default();
+    let url = Nyaa.search_url(TITLE).unwrap();
+    script.page(&url, listing(Nyaa).replace("magnet:?", "unsupported:?"));
+    let hits = Nyaa.search_with(TITLE, &script).await.unwrap();
+    assert!(hits[0].magnet.is_empty());
+    script.torrent("https://nyaa.si/download/17.torrent", INFO);
+    assert!(matches!(
+        resolve_with(&hits[0], false, &script).await.unwrap(),
+        Input::File(_)
+    ));
+    script.done()
+}
+
+#[test]
+fn ambiguous_magnets_and_foreign_detail_links_are_rejected() {
+    let url = X1337.search_url(TITLE).unwrap();
+    let other = format!(
+        "<a href='magnet:?xt=urn:btih:{}'>Second</a>",
+        "1".repeat(40)
+    );
+    let ambiguous = detail(X1337).replace("</li>", &format!("{other}</li>"));
+    assert!(html::details(X1337, &url, &ambiguous).is_err());
+    let external = listing(X1337).replace("/torrent/17/", "https://unknown.invalid/torrent/17/");
+    assert!(html::parse(X1337, &url, &external).is_err());
+}
+
+#[tokio::test]
+async fn no_network_for_invalid_origins_or_disagreeing_cache_and_magnet_hashes() {
+    let script = Script::default();
+    let magnet = format!("magnet:?xt=urn:btih:{}", hash());
+    for target in [
+        cache_url(&"d".repeat(40)),
+        format!("https://itorrents.org/torrent/{}.torrent?secret=1", hash()),
+        "http://nyaa.si/17.torrent".into(),
+        "https://elsewhere.invalid/17.torrent".into(),
+    ] {
+        let hit = Candidate {
+            origin: Some(Nyaa),
+            torrent: target,
+            magnet: magnet.clone(),
+            ..Default::default()
+        };
+        assert!(resolve_with(&hit, true, &script).await.is_err());
+    }
+    assert!(
+        resolve_with(&Candidate::default(), true, &script)
+            .await
+            .is_err()
+    );
+    script.done();
+}

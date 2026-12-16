@@ -188,6 +188,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn original_art_is_reused_byte_for_byte_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = TRAKT_BASE + 47;
+        let mut source = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_pixel(12, 12, image::Rgb([205, 15, 42]))
+            .write_to(&mut source, image::ImageFormat::Jpeg)
+            .unwrap();
+        for kind in ["poster", "backdrop"] {
+            std::fs::write(
+                dir.path().join(format!("{kind}-{id}.jpg")),
+                source.get_ref(),
+            )
+            .unwrap();
+        }
+        // No TVDB mapping or sources, so neither pass can consult the network.
+        let request = |backdrop| {
+            load(
+                provider::client().unwrap(),
+                dir.path().to_owned(),
+                id,
+                None,
+                None,
+                backdrop,
+            )
+        };
+        assert!(!request(false).await);
+        assert!(!request(true).await);
+        for kind in ["poster", "backdrop"] {
+            let old = dir.path().join(format!("{kind}-{id}.jpg"));
+            assert_eq!(&std::fs::read(old).unwrap(), source.get_ref());
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "Live TVmaze catalog artwork test, synthetic IDs and temporary cache."]
     async fn live_artwork_from_tvdb() {
         let dir = tempfile::tempdir().unwrap();

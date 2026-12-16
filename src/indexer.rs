@@ -1,16 +1,23 @@
-//! Search a user-configured Torznab endpoint. No bundled search services.
+//! Opt-in source selection, ranking, and Torznab indexers.
+use crate::rules::{Feed, Rule};
+use crate::sources::Engine;
 use crate::{
     trakt::Outcome,
     transfers::{Input, endpoint},
 };
-use airlume_core::Library;
 use chrono::{DateTime, TimeDelta, Utc};
 use quick_xml::{Reader, escape::unescape, events::Event};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
+use tv_time_core::{Episode, Library, Show};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Source {
+    #[serde(default)]
+    pub engine: Engine,
     pub url: String,
     pub key: String,
     pub require: String,
@@ -20,21 +27,32 @@ pub struct Source {
     pub max_mb: u64,
     #[serde(default)]
     pub delay: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<Feed>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<u64, Rule>,
 }
 #[derive(Clone, Default)]
 pub struct Candidate {
+    pub origin: Option<Engine>,
+    pub feed_peer: Option<std::net::SocketAddr>,
+    pub detail: String,
+    pub torrent: String,
     pub title: String,
     pub seeds: u64,
     pub bytes: u64,
     pub magnet: String,
 }
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|v| !v.is_empty())
         .map(str::to_lowercase)
         .collect()
 }
 impl Source {
+    pub fn configured(&self) -> bool {
+        self.engine != Engine::Torznab || !self.url.trim().is_empty()
+    }
     pub fn validate(&self) -> Outcome<String> {
         if self.max_mb > 0 && self.min_mb > self.max_mb {
             return Err("Maximum size must be at least the minimum size.".into());
@@ -42,7 +60,20 @@ impl Source {
         if self.delay > 1440 {
             return Err("Use a delay of up to 1,440 minutes.".into());
         }
-        endpoint(&self.url)
+        if self.engine != Engine::Torznab {
+            return Ok(self.engine.to_string());
+        }
+        let main = endpoint(&self.url)?;
+        if self.extra.len() > 4 {
+            return Err("Choose at most five indexers.".into());
+        }
+        let mut urls = HashSet::from([main.clone()]);
+        for feed in &self.extra {
+            if !urls.insert(endpoint(&feed.url)?) {
+                return Err("Each indexer needs a different URL.".into());
+            }
+        }
+        Ok(main)
     }
 
     pub async fn search(&self, query: &str) -> Outcome<Vec<Candidate>> {
@@ -51,16 +82,179 @@ impl Source {
         if words(query).is_empty() {
             return Err("Enter a search term.".into());
         }
+        if self.engine != Engine::Torznab {
+            // The public adapter receives no connection details, API keys or
+            // credentials from a configured private feed.
+            return Ok(self.rank(query, self.engine.search(query).await?));
+        }
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
+        // Keep credentials paired with their own origin. No redirects, no shared
+        // authorization headers, and a maximum of five simultaneous requests.
+        let mut requests = vec![Self::fetch(&client, &url, &self.key, query)];
+        for feed in &self.extra {
+            requests.push(Self::fetch(&client, feed.url.trim(), &feed.key, query));
+        }
+        let mut results = Vec::new();
+        let mut successes = 0;
+        let mut last_failure = None;
+        for reply in iced::futures::future::join_all(requests).await {
+            match reply {
+                Ok(batch) => {
+                    successes += 1;
+                    results.extend(batch);
+                }
+                Err(reason) => last_failure = Some(reason),
+            }
+        }
+        if successes == 0 {
+            return Err(last_failure.unwrap_or_else(|| "No indexers available.".into()));
+        }
+        if results.is_empty()
+            && let Some(reason) = last_failure
+        {
+            return Err(format!("No results from responding indexers. {reason}"));
+        }
+        Ok(self.rank(query, results))
+    }
+
+    fn rank(&self, query: &str, mut results: Vec<Candidate>) -> Vec<Candidate> {
+        let mut seen = HashSet::new();
+        results.sort_by_key(|v| std::cmp::Reverse(v.seeds));
+        results.retain_mut(|v| {
+            if !self.accepts(v, query)
+                || v.title.chars().any(char::is_control)
+                || v.title.len() > 1024
+            {
+                return false;
+            }
+            if let Some(engine) = v.origin {
+                if self.engine != engine || engine == Engine::Torznab {
+                    return false;
+                }
+            } else if self.engine != Engine::Torznab {
+                return false;
+            }
+            if !v.magnet.is_empty() {
+                if let Ok(hash) = Input::Magnet(v.magnet.clone()).hash() {
+                    return seen.insert(format!("hash:{hash}"));
+                }
+                v.magnet.clear();
+            }
+            if !v.torrent.is_empty() {
+                return seen.insert(format!("file:{}", v.torrent));
+            }
+            v.origin.is_some() && !v.detail.is_empty() && seen.insert(format!("page:{}", v.detail))
+        });
+        results.truncate(100);
+        results
+    }
+
+    /// An opt-in indexer may link to its own file service. Never use a feed
+    /// response to fetch arbitrary third-party URLs, even for manual adds.
+    fn file_link(endpoint: &str, raw: &str) -> Option<url::Url> {
+        if raw.trim().is_empty()
+            || raw.len() > 8192
+            || raw.contains('\\')
+            || raw.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let base = url::Url::parse(endpoint).ok()?;
+        let link = base.join(raw.trim()).ok()?;
+        if !matches!(link.scheme(), "https" | "http")
+            || link.origin() != base.origin()
+            || !link.username().is_empty()
+            || link.password().is_some()
+            || link.fragment().is_some()
+        {
+            return None;
+        }
+        Some(link)
+    }
+
+    pub async fn resolve(&self, hit: &Candidate, prefer_file: bool) -> Outcome<Input> {
+        let input = if let Some(engine) = hit.origin {
+            if self.engine != engine || engine == Engine::Torznab {
+                return Err("Choose this source again.".into());
+            }
+            crate::sources::resolve(hit, prefer_file).await?
+        } else {
+            if self.engine != Engine::Torznab {
+                return Err("Refresh these results before adding.".into());
+            }
+            if (!prefer_file || hit.torrent.is_empty()) && !hit.magnet.is_empty() {
+                Input::Magnet(hit.magnet.clone())
+            } else {
+                let url = std::iter::once(self.url.as_str())
+                    .chain(self.extra.iter().map(|f| f.url.as_str()))
+                    .filter_map(|base| endpoint(base).ok())
+                    .find_map(|base| Self::file_link(&base, &hit.torrent))
+                    .ok_or("The torrent link is outside this indexer.")?;
+                // Resolve to the same peer that actually served this feed.
+                // A changed DNS record cannot redirect a click into a LAN.
+                let peer = hit.feed_peer.ok_or("Refresh this indexer before adding.")?;
+                if url.port_or_known_default() != Some(peer.port()) {
+                    return Err("Indexer port changed.".into());
+                }
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .resolve(url.host_str().ok_or("Invalid file link.")?, peer)
+                    .timeout(Duration::from_secs(20))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| "Unable to open torrent link.")?;
+                let mut response = client
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| "Could not fetch torrent file.")?;
+                if response.status() != reqwest::StatusCode::OK {
+                    return Err(format!(
+                        "Torrent file unavailable (HTTP {}).",
+                        response.status()
+                    ));
+                }
+                const MAX: usize = 16_000_000;
+                if response.content_length().is_some_and(|s| s > MAX as u64) {
+                    return Err("Torrent file exceeds 16 MB.".into());
+                }
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| "Incomplete torrent file.")?
+                {
+                    if bytes.len() + chunk.len() > MAX {
+                        return Err("Torrent file exceeds 16 MB.".into());
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Input::File(bytes)
+            }
+        };
+        let hash = input.hash()?;
+        if !hit.magnet.is_empty() && Input::Magnet(hit.magnet.clone()).hash()? != hash {
+            return Err("File did not match the advertised info hash.".into());
+        }
+        Ok(input)
+    }
+
+    async fn fetch(
+        client: &reqwest::Client,
+        url: &str,
+        key: &str,
+        query: &str,
+    ) -> Outcome<Vec<Candidate>> {
         let mut req = client
             .get(url)
             .query(&[("t", "search"), ("q", query), ("limit", "100")]);
-        if !self.key.is_empty() {
-            req = req.query(&[("apikey", &self.key)]);
+        if !key.is_empty() {
+            req = req.query(&[("apikey", key)]);
         }
         let mut res = req.send().await.map_err(|_| "Could not reach indexer.")?;
         if !res.status().is_success() {
@@ -77,17 +271,15 @@ impl Source {
             }
             body.extend_from_slice(&chunk);
         }
-        let mut results = parse(std::str::from_utf8(&body).map_err(|_| "Invalid feed encoding.")?)?;
-        let mut seen = HashSet::new();
-        results.sort_by_key(|v| std::cmp::Reverse(v.seeds));
-        results.retain(|v| {
-            self.accepts(v, query)
-                && Input::Magnet(v.magnet.clone())
-                    .hash()
-                    .is_ok_and(|h| seen.insert(h))
-        });
-        results.truncate(100);
-        Ok(results)
+        let peer = res.remote_addr();
+        let mut items = parse(std::str::from_utf8(&body).map_err(|_| "Invalid feed encoding.")?)?;
+        for hit in &mut items {
+            hit.feed_peer = peer;
+            hit.torrent = Self::file_link(url, &hit.torrent)
+                .map(String::from)
+                .unwrap_or_default();
+        }
+        Ok(items)
     }
     fn accepts(&self, item: &Candidate, query: &str) -> bool {
         let terms = words(&item.title);
@@ -106,7 +298,56 @@ impl Source {
 // adds, only use a title that starts with the complete show and episode code.
 pub fn exact_episode(title: &str, query: &str) -> bool {
     let query = words(query);
-    query.len() > 1 && words(title).starts_with(&query)
+    let title = words(title);
+    if query.len() < 2 || !title.starts_with(&query) {
+        return false;
+    }
+    // Leave packs, ranges and ambiguous multi-episode results for manual review.
+    !title.iter().skip(query.len()).enumerate().any(|(i, word)| {
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        matches!(word.as_str(), "pack" | "complete" | "batch")
+            || word.strip_prefix('e').is_some_and(number)
+            || word
+                .strip_prefix('s')
+                .and_then(|v| v.split_once('e'))
+                .is_some_and(|(s, e)| number(s) && number(e))
+            || (i == 0 && number(word))
+    })
+}
+
+// For automatic file adds, the enclosed name must also match the query.
+// A conflicting magnet display name must not override the checked listing.
+pub fn automatic_input(input: &Input, query: &str) -> bool {
+    match input {
+        Input::Magnet(uri) => url::Url::parse(uri).is_ok_and(|uri| {
+            uri.query_pairs()
+                .filter(|(k, _)| k == "dn")
+                .all(|(_, name)| exact_episode(&name, query))
+        }),
+        Input::File(bytes) => torrent_name(bytes).is_some_and(|name| exact_episode(name, query)),
+    }
+}
+fn torrent_name(bytes: &[u8]) -> Option<&str> {
+    let mut decoder = bendy::decoding::Decoder::new(bytes).with_max_depth(64);
+    let mut root = decoder.next_object().ok()??.try_into_dictionary().ok()?;
+    while let Some((key, value)) = root.next_pair().ok()? {
+        if key != b"info" {
+            continue;
+        }
+        let mut info = value.try_into_dictionary().ok()?;
+        let mut name = None;
+        while let Some((key, val)) = info.next_pair().ok()? {
+            if key == b"name" || key == b"name.utf-8" {
+                let v = std::str::from_utf8(val.try_into_bytes().ok()?).ok()?;
+                if name.is_some_and(|previous| previous != v) {
+                    return None;
+                }
+                name = Some(v);
+            }
+        }
+        return name;
+    }
+    None
 }
 
 fn parse(body: &str) -> Outcome<Vec<Candidate>> {
@@ -164,8 +405,16 @@ fn parse(body: &str) -> Outcome<Vec<Candidate>> {
                         if let Ok(n) = attr(b"length").parse() {
                             current.bytes = n
                         }
-                        if attr(b"url").starts_with("magnet:") {
-                            current.magnet = attr(b"url");
+                        let link = attr(b"url");
+                        if link.starts_with("magnet:") {
+                            current.magnet = link;
+                        } else if attr(b"type").eq_ignore_ascii_case("application/x-bittorrent")
+                            || link
+                                .split('?')
+                                .next()
+                                .is_some_and(|path| path.ends_with(".torrent"))
+                        {
+                            current.torrent = link;
                         }
                     }
                     b"title" | b"link" | b"size" if matches!(event, Event::Start(_)) => {
@@ -187,6 +436,15 @@ fn parse(body: &str) -> Outcome<Vec<Candidate>> {
                         match name.as_ref() {
                             b"title" => current.title = v,
                             b"link" if v.starts_with("magnet:") => current.magnet = v,
+                            b"link"
+                                if current.torrent.is_empty()
+                                    && (v.contains(".torrent")
+                                        || v.contains("/dl/")
+                                        || v.contains("/download/")
+                                        || v.contains("t=get&")) =>
+                            {
+                                current.torrent = v
+                            }
                             b"size" => current.bytes = v.parse().unwrap_or(0),
                             _ => {}
                         }
@@ -210,48 +468,108 @@ fn parse(body: &str) -> Outcome<Vec<Candidate>> {
     Ok(found)
 }
 
-pub fn query(l: &Library, show: u64, id: u64) -> Option<String> {
-    let s = l.show(show)?;
-    let ep = s.episodes.iter().find(|e| e.id == id)?;
-    ep.number?;
-    let name = l
-        .aliases
-        .get(&show)
-        .filter(|name| !words(name).is_empty())
-        .unwrap_or(&s.name);
-    if words(name).is_empty() {
-        return None;
+impl Source {
+    pub fn query(&self, l: &Library, show: u64, id: u64) -> Option<String> {
+        let s = l.show(show)?;
+        let e = s.episodes.iter().find(|e| e.id == id)?;
+        self.rules
+            .get(&show)
+            .unwrap_or(&Rule::default())
+            .query(l, s, e)
     }
-    Some(format!("{name} {}", ep.code()))
-}
-pub fn due(l: &Library, active: &HashSet<u64>, now: DateTime<Utc>, delay: u64) -> Vec<(u64, u64)> {
-    // Episode metadata has no runtime. Wait one hour plus the configured
-    // delay, then give each episode 24 hours to find a suitable source.
-    let latest = now - TimeDelta::minutes(60 + delay.min(1440) as i64);
-    let earliest = latest - TimeDelta::days(1);
-    let mut result = vec![];
-    for s in &l.shows {
-        if !active.contains(&s.id) || l.hidden.contains(&s.id) {
-            continue;
+
+    /// Returns the same reason shown in the editor's dry run. No network calls.
+    pub fn eligible(
+        &self,
+        l: &Library,
+        s: &Show,
+        e: &Episode,
+        now: DateTime<Utc>,
+        catalog_runtime: Option<u64>,
+    ) -> Outcome<()> {
+        if l.hidden.contains(&s.id) {
+            return Err("Hidden from the calendar".into());
         }
-        for e in &s.episodes {
-            let Some(t) = e.airs else { continue };
-            let target = (s.id, e.id);
-            if t > latest
-                || t < earliest
-                || e.number.is_none()
-                || e.special && !l.specials
-                || e.marks.watched_at.is_some()
-                || e.marks.downloaded
-                || l.transfers.values().any(|v| *v == target)
-            {
+        if e.special && !l.includes_specials(s.id) {
+            return Err("Specials are off".into());
+        }
+        if e.marks.watched_at.is_some() {
+            return Err("Already watched".into());
+        }
+        if e.marks.downloaded {
+            return Err("Already downloaded".into());
+        }
+        if l.transfers.values().any(|v| *v == (s.id, e.id)) {
+            return Err("Transfer already linked".into());
+        }
+        let t = e.airs.ok_or("Air time unavailable")?;
+        let rule = self.rules.get(&s.id);
+        let runtime = rule
+            .and_then(|r| r.runtime)
+            .or(catalog_runtime.filter(|n| (1..=1440).contains(n)))
+            .unwrap_or(60);
+        let delay = rule.and_then(|r| r.delay).unwrap_or(self.delay);
+        if !(1..=1440).contains(&runtime) || delay > 1440 {
+            return Err("Check runtime and delay".into());
+        }
+        let eligible_at = t
+            .checked_add_signed(TimeDelta::minutes((runtime + delay) as i64))
+            .ok_or("Invalid air time")?;
+        if now < eligible_at {
+            return Err(format!(
+                "Wait until {}",
+                eligible_at
+                    .with_timezone(&chrono::Local)
+                    .format("%b %-d, %H:%M")
+            ));
+        }
+        if now.signed_duration_since(eligible_at) > TimeDelta::days(1) {
+            return Err("Outside the 24-hour search window".into());
+        }
+        let default = Rule::default();
+        let rule = rule.unwrap_or(&default);
+        rule.query(l, s, e)
+            .ok_or("No safe episode number or alias")?;
+        // Different series and remakes can have identical release names.
+        // A link chosen manually is still permitted for either series.
+        let name = words(rule.name(l, s));
+        if l.shows.iter().any(|other| {
+            other.id != s.id
+                && words(self.rules.get(&other.id).unwrap_or(&default).name(l, other)) == name
+        }) {
+            return Err("Two shows share a search name. Set a distinct alias.".into());
+        }
+        if !rule.unique(s, e) {
+            return Err("More than one episode matches. Search manually.".into());
+        }
+        Ok(())
+    }
+
+    pub fn due(
+        &self,
+        l: &Library,
+        active: &HashSet<u64>,
+        now: DateTime<Utc>,
+        runtime: impl Fn(u64) -> Option<u64>,
+    ) -> Vec<(u64, u64)> {
+        let mut result = vec![];
+        for s in &l.shows {
+            if !active.contains(&s.id) || l.hidden.contains(&s.id) {
                 continue;
             }
-            result.push((t, target))
+            for e in &s.episodes {
+                let Some(t) = e.airs else { continue };
+                if t > now || now.signed_duration_since(t) > TimeDelta::days(3) {
+                    continue;
+                }
+                if self.eligible(l, s, e, now, runtime(s.id)).is_ok() {
+                    result.push((t, (s.id, e.id)))
+                }
+            }
         }
+        result.sort_unstable();
+        result.into_iter().map(|(_, target)| target).collect()
     }
-    result.sort_unstable();
-    result.into_iter().map(|(_, target)| target).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -321,7 +639,7 @@ mod tests {
 
     #[test]
     fn auto_queue_respects_delay_and_only_includes_eligible_episodes() {
-        use airlume_core::{Episode, Show};
+        use tv_time_core::{Episode, Show};
         let now = Utc::now();
         let mut library = Library::default();
         let mut episodes: Vec<_> = [60, 75, 1440, 1600, 90, 90, 90, 90, 90]
@@ -350,12 +668,130 @@ mod tests {
         });
         library.aliases.insert(5, "The Bay".into());
         let active = HashSet::from([5]);
-        assert_eq!(query(&library, 5, 1).as_deref(), Some("The Bay S03E01"));
-        assert!(query(&library, 5, 7).is_none());
-        assert!(due(&library, &HashSet::new(), now, 15).is_empty());
-        assert_eq!(due(&library, &active, now, 15), vec![(5, 2), (5, 1)]);
-        assert_eq!(due(&library, &active, now, 1440), vec![(5, 3)]);
+        assert_eq!(
+            Source::default().query(&library, 5, 1).as_deref(),
+            Some("The Bay S03E01")
+        );
+        assert!(Source::default().query(&library, 5, 7).is_none());
+        assert!(
+            Source {
+                delay: 15,
+                ..Default::default()
+            }
+            .due(&library, &HashSet::new(), now, |_| None)
+            .is_empty()
+        );
+        assert_eq!(
+            Source {
+                delay: 15,
+                ..Default::default()
+            }
+            .due(&library, &active, now, |_| None),
+            vec![(5, 2), (5, 1)]
+        );
+        assert_eq!(
+            Source {
+                delay: 1440,
+                ..Default::default()
+            }
+            .due(&library, &active, now, |_| None),
+            vec![(5, 3)]
+        );
         library.hidden.insert(5);
-        assert!(due(&library, &active, now, 15).is_empty());
+        assert!(
+            Source {
+                delay: 15,
+                ..Default::default()
+            }
+            .due(&library, &active, now, |_| None)
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn source_defaults_preserve_existing_installations_and_isolate_results() {
+        let source: Source = serde_json::from_str(
+            r#"{"url":"","key":"","require":"","exclude":"","min_seeds":0,"min_mb":0,"max_mb":0}"#,
+        )
+        .unwrap();
+        assert_eq!(source.engine, Engine::Torznab);
+        assert!(!source.configured());
+        let mut source = Source {
+            engine: Engine::Nyaa,
+            ..source
+        };
+        assert!(source.configured());
+        let hit = Candidate {
+            origin: Some(Engine::Nyaa),
+            title: "Bay.S01E02".into(),
+            torrent: "https://example.org/test.torrent".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            source
+                .rank("Bay S01E02", vec![hit.clone(), hit.clone()])
+                .len(),
+            1
+        );
+        source.engine = Engine::Torznab;
+        assert!(source.rank("Bay S01E02", vec![hit]).is_empty());
+    }
+
+    #[test]
+    fn indexer_files_never_cross_the_configured_origin() {
+        let base = "https://index.example/api";
+        for link in [
+            "http://index.example/x",
+            "https://evil.example/x",
+            "//127.0.0.1/x",
+            "https://index.example:123/x",
+            "https://me:index@index.example/",
+            "data:text/plain,test",
+            "file:///tmp/x",
+        ] {
+            assert!(Source::file_link(base, link).is_none(), "{link}");
+        }
+        assert_eq!(
+            Source::file_link(base, "/get/42.torrent").unwrap().as_str(),
+            "https://index.example/get/42.torrent"
+        );
+    }
+
+    #[tokio::test]
+    async fn mismatched_files_and_redirects_never_reach_the_client() {
+        use wiremock::matchers::path;
+        let server = MockServer::start().await;
+        let other = MockServer::start().await;
+        Mock::given(path("/feed")).respond_with(ResponseTemplate::new(200).set_body_string(
+            format!(r#"<rss><channel>
+                <item><title>Bay S01E02</title><link>/wrong.torrent</link><torznab:attr name="magneturl" value="magnet:?xt=urn:btih:{:040x}"/></item>
+                <item><title>Bay S01E02</title><enclosure type="application/x-bittorrent" url="/redirect"/></item>
+                <item><title>Bay S01E02</title><link>{}/malicious.torrent</link></item>
+            </channel></rss>"#,5,other.uri())
+        )).mount(&server).await;
+        Mock::given(path("/wrong.torrent")).respond_with(ResponseTemplate::new(200).set_body_string("d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee")).mount(&server).await;
+        Mock::given(path("/redirect"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", other.uri()))
+            .mount(&server)
+            .await;
+        let src = Source {
+            url: format!("{}/feed", server.uri()),
+            ..Default::default()
+        };
+        let hits = src.search("Bay S01E02").await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            src.resolve(&hits[0], true)
+                .await
+                .unwrap_err()
+                .contains("advertised")
+        );
+        assert!(
+            src.resolve(&hits[1], true)
+                .await
+                .unwrap_err()
+                .contains("302")
+        );
+        assert!(other.received_requests().await.unwrap().is_empty());
     }
 }

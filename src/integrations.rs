@@ -21,6 +21,9 @@ pub struct Services {
     pub config: Config,
     pub connected: bool,
     pub jobs: Vec<Job>,
+    pub files: Option<(String, Vec<transfers::FileEntry>)>,
+    pub removing: Option<String>,
+    pub file_epoch: u64,
     pub target: Option<(u64, u64)>,
     pub magnet: String,
     pub job_pending: bool,
@@ -29,6 +32,7 @@ pub struct Services {
     pub generation: u64,
     pub last_sync: Option<String>,
     pub source: indexer::Source,
+    pub xem: rules::Xem,
     pub term: String,
     pub searching: bool,
     pub results: Vec<indexer::Candidate>,
@@ -42,15 +46,30 @@ pub struct Services {
     pub auto_note: String,
     pub auto_due: bool,
     pub pending_magnet: Option<String>,
+    pub pending_removal: Option<(String, String)>,
     pub remote: Arc<tokio::sync::Mutex<Option<Remote>>>,
+}
+
+#[derive(Clone)]
+pub enum Selection {
+    Save,
+    Add,
+    Automatic((u64, u64), String),
 }
 
 #[derive(Clone)]
 pub enum Event {
     ClientId(String),
     Indexer,
+    Engine(sources::Engine),
+    SelectResult(u64, usize, Selection),
+    Resolved(u64, Selection, Outcome<Input>),
+    TorrentSaved(u64, Outcome<Option<PathBuf>>),
     EditClient,
     Filters,
+    Rule(rules::Edit),
+    Xem(rules::XemEvent),
+    Destination(u64, bool, String),
     SourceEdit(&'static str, String),
     Search,
     Auto,
@@ -69,6 +88,7 @@ pub enum Event {
     OpenRecovery,
     Prepared(u64, Outcome<Review>, Option<Session>),
     Sync,
+    SyncRemovals,
     Ready(u64, Outcome<Review>),
     Apply(bool),
     Discard,
@@ -87,6 +107,10 @@ pub enum Event {
     Unlink,
     Visible(u64, bool),
     Poll,
+    Files(String),
+    Listed(u64, String, Outcome<Vec<transfers::FileEntry>>),
+    AskRemove(Option<String>),
+    ConfirmRemove(String),
     Run(Command),
     Finished(u64, Outcome<Vec<Job>>, Option<(String, (u64, u64))>),
 }
@@ -124,18 +148,55 @@ async fn choose(torrent: bool) -> Outcome<Option<Vec<u8>>> {
     };
     read_file(file.path(), if torrent { 16_000_000 } else { 128_000_000 }).map(Some)
 }
+fn save_torrent(path: &std::path::Path, bytes: &[u8]) -> Outcome<()> {
+    use std::io::Write;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("torrent"))
+    {
+        return Err("Choose a file ending in .torrent.".into());
+    }
+    let parent = path.parent().ok_or("Choose a destination folder.")?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|_| "Cannot write to this folder.")?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| "Failed to write torrent file.")?;
+    tmp.persist_noclobber(path)
+        .map_err(|_| "Could not save the torrent. Choose a new file name.")?;
+    Ok(())
+}
+
+async fn choose_torrent(input: Input) -> Outcome<Option<PathBuf>> {
+    let hash = input.hash()?;
+    let Input::File(bytes) = input else {
+        return Err("This result only provides a magnet link.".into());
+    };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name(format!("{}.torrent", &hash[..12]))
+        .add_filter("Torrent", &["torrent"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let path = file.path().to_owned();
+    save_torrent(&path, &bytes)?;
+    Ok(Some(path))
+}
 impl Services {
     fn api(&self) -> Outcome<Api> {
         Api::new(&self.client_id, self.token.clone())
     }
     fn reset_search(&mut self) {
+        self.xem = Default::default();
         self.searching = false;
         self.search_epoch += 1;
         self.results.clear();
         self.search_note.clear();
     }
     pub fn leave_transfers(&mut self) {
-        if self.target.take().is_some() {
+        if self.target.take().is_some() || self.searching {
             self.term.clear();
             self.magnet.clear();
             self.reset_search();
@@ -162,10 +223,38 @@ impl Services {
         self.reset_search();
         self.generation += 1;
         self.jobs.clear();
+        self.files = None;
+        self.file_epoch += 1;
+        self.removing = None;
         self.job_note.clear();
         self.job_error.clear();
         self.job_pending = false;
         self.pending_magnet = None;
+        self.pending_removal = None;
+    }
+    fn resolve_hit(&mut self, hit: indexer::Candidate, selection: Selection) -> Task<Msg> {
+        self.searching = true;
+        self.search_epoch += 1;
+        let epoch = self.search_epoch;
+        let source = self.source.clone();
+        let file = matches!(selection, Selection::Save);
+        if !matches!(selection, Selection::Automatic(..)) {
+            self.search_note = "Checking transfer…".into()
+        }
+        Task::perform(
+            async move { source.resolve(&hit, file).await },
+            move |result| msg(Event::Resolved(epoch, selection.clone(), result)),
+        )
+    }
+    fn add_command(&self, input: Input, show: Option<u64>) -> Outcome<Command> {
+        if let Some(rule) = show.and_then(|id| self.source.rules.get(&id)) {
+            let location = &rule.destination;
+            if !location.folder.is_empty() || !location.category.is_empty() {
+                location.validate(self.config.kind)?;
+                return Ok(Command::AddWith(input, location.clone()));
+            }
+        }
+        Ok(Command::Add(input))
     }
     fn run(&mut self, cmd: Command, link: Option<(String, (u64, u64))>) -> Task<Msg> {
         self.job_pending = true;
@@ -280,8 +369,10 @@ impl App {
                 s.preview = None;
                 s.status.clear();
             }
-            Sync | Import if s.busy.is_none() => {
-                let sync = matches!(event, Sync);
+            Sync | SyncRemovals | Import if s.busy.is_none() => {
+                let sync = matches!(event, Sync | SyncRemovals);
+                let include_removals = matches!(event, SyncRemovals);
+                let dir = self.store.as_ref().ok_or("No library open.")?.dir.clone();
                 let mut api = s.api()?;
                 s.preview = None;
                 s.staged_at = s.revision;
@@ -303,10 +394,14 @@ impl App {
                                 api.session = Some(renewed)
                             }
                             // Keep a renewed token in memory even if a later API call fails.
-                            let review = migration::preview(&api, library).await;
+                            let review =
+                                reconcile::preview(&api, library, &dir, include_removals).await;
                             Ok(Some((review, api.session)))
                         } else if let Some(data) = choose(false).await? {
-                            Ok(Some((migration::import(&api, library, &data).await, None)))
+                            Ok(Some((
+                                reconcile::import(&api, library, &data, &dir).await,
+                                None,
+                            )))
                         } else {
                             Ok(None)
                         }
@@ -351,6 +446,9 @@ impl App {
                     return Ok(Task::none());
                 }
                 self.selection = None;
+                self.backdrop_epoch += 1;
+                self.backdrop_attempt = None;
+                self.backdrop = None;
                 self.services.clear_auto();
                 self.services.leave_transfers();
                 self.services.reset_search();
@@ -358,6 +456,7 @@ impl App {
                 self.cancel();
                 self.services.status =
                     "Library saved. A copy of the previous library is in Recovery.".into();
+                review.checkpoint()?;
                 if push && review.upload.len() > 0 {
                     self.services.busy = Some("Saving new episodes to Trakt…");
                     return Ok(Task::perform(
@@ -387,7 +486,7 @@ impl App {
                     async move {
                         let Some(file) = rfd::AsyncFileDialog::new()
                             .set_file_name(format!(
-                                "Airlume-{}.json",
+                                "TV Time-{}.json",
                                 Local::now().format("%Y-%m-%d")
                             ))
                             .add_filter("JSON", &["json"])
@@ -433,9 +532,38 @@ impl App {
                     }
                 });
             }
-            Indexer => s.show_source = !s.show_source,
+            Indexer => {
+                s.show_source = !s.show_source;
+                if !s.show_source {
+                    s.reset_search();
+                }
+            }
+            Engine(engine) if engine != s.source.engine => {
+                s.reset_search();
+                s.clear_auto();
+                s.source.engine = engine;
+            }
             EditClient => s.edit_client = !s.edit_client,
             Filters => s.filters = !s.filters,
+            Xem(event) => return Ok(self.xem_event(event)),
+            Destination(show, category, value) if s.target.is_some_and(|(id, _)| id == show) => {
+                s.clear_auto();
+                s.reset_search();
+                let dest = &mut s.source.rules.entry(show).or_default().destination;
+                if category {
+                    dest.category = value
+                } else {
+                    dest.folder = value
+                }
+            }
+            Rule(edit) => {
+                s.reset_search();
+                s.clear_auto();
+                s.source.edit(edit)?;
+                if let Some((show, id)) = s.target {
+                    s.term = s.source.query(&self.library, show, id).unwrap_or_default();
+                }
+            }
             SourceEdit(field, value) => {
                 s.reset_search();
                 if field != "term" {
@@ -464,10 +592,13 @@ impl App {
                     _ => {}
                 }
             }
-            Allow(id, true) if s.connected && !s.source.url.is_empty() => {
-                s.source.validate()?;
+            Allow(id, true) if s.connected && s.source.configured() => {
+                s.source.for_target(Some((id, 0)))?.validate()?;
                 if self.library.show(id).is_none() {
                     return Err("Select a show in your library.".into());
+                }
+                if let Some(rule) = s.source.rules.get(&id) {
+                    rule.destination.validate(s.config.kind)?;
                 }
                 s.automatic.insert(id);
             }
@@ -495,16 +626,20 @@ impl App {
                     let now = Utc::now();
                     s.attempted
                         .retain(|_, time| *time > now - chrono::TimeDelta::minutes(15));
-                    let Some(target) =
-                        indexer::due(&self.library, &s.automatic, now, s.source.delay)
-                            .into_iter()
-                            .find(|t| !s.attempted.contains_key(t))
+                    let Some(target) = s
+                        .source
+                        .due(&self.library, &s.automatic, now, |id| {
+                            self.metadata.runtime(id)
+                        })
+                        .into_iter()
+                        .find(|t| !s.attempted.contains_key(t))
                     else {
                         return Ok(Task::none());
                     };
                     auto = Some(target);
                     s.attempted.insert(target, now);
-                    indexer::query(&self.library, target.0, target.1)
+                    s.source
+                        .query(&self.library, target.0, target.1)
                         .ok_or("Episode number unavailable.")?
                 } else {
                     s.term.clone()
@@ -514,9 +649,9 @@ impl App {
                 } else {
                     s.search_epoch += 1;
                 }
+                let source = s.source.for_target(auto.or(s.target))?;
                 s.searching = true;
                 let epoch = s.search_epoch;
-                let source = s.source.clone();
                 return Ok(Task::perform(
                     async move { source.search(&query).await },
                     move |r| msg(Matches(epoch, auto, r)),
@@ -541,38 +676,121 @@ impl App {
                         || s.target.is_some()
                         || s.preview.is_some()
                         || s.busy.is_some()
-                        || !indexer::due(&self.library, &s.automatic, Utc::now(), s.source.delay)
+                        || !s
+                            .source
+                            .due(&self.library, &s.automatic, Utc::now(), |id| {
+                                self.metadata.runtime(id)
+                            })
                             .contains(&target)
                     {
                         return Ok(Task::none());
                     }
-                    let Some(query) = indexer::query(&self.library, target.0, target.1) else {
+                    let Some(query) = s.source.query(&self.library, target.0, target.1) else {
                         return Ok(Task::none());
                     };
                     if let Some(hit) = hits
                         .iter()
                         .find(|h| indexer::exact_episode(&h.title, &query))
                     {
-                        s.auto_note = format!("Automatic match · {}", hit.title);
-                        let key = s.link_key(&Input::Magnet(hit.magnet.clone()).hash()?);
-                        if self.library.transfers.contains_key(&key) {
-                            return Ok(Task::none());
-                        }
-                        let cmd = Command::Add(Input::Magnet(hit.magnet.clone()));
-                        return Ok(s.run(cmd, Some((key, target))));
+                        return Ok(s.resolve_hit(hit.clone(), Selection::Automatic(target, query)));
                     }
                     s.auto_note = "No eligible automatic match. Retrying in 15 minutes.".into();
                 } else {
                     s.search_note = match hits.len() {
-                        0 => "No matching magnets. Check the filters and whether the feed includes magnet links.".into(),
-                        1 => "1 matching magnet".into(),
-                        n => format!("{n} matching magnets"),
+                        0 => "No matches. Check your search and filters.".into(),
+                        1 => "1 match".into(),
+                        n => format!("{n} matches"),
                     };
                     s.results = hits;
                 }
             }
+            SelectResult(epoch, index, selection)
+                if epoch == s.search_epoch
+                    && !s.searching
+                    && !s.job_pending
+                    && (matches!(selection, Selection::Save)
+                        || s.connected && matches!(selection, Selection::Add)) =>
+            {
+                let hit = s.results.get(index).ok_or("Refresh your search.")?.clone();
+                return Ok(s.resolve_hit(hit, selection));
+            }
+            Resolved(epoch, selection, result) if epoch == s.search_epoch && s.searching => {
+                s.searching = false;
+                let input = match result {
+                    Ok(input) => input,
+                    Err(reason) => {
+                        if matches!(selection, Selection::Automatic(..)) {
+                            s.auto_note = reason
+                        } else {
+                            s.search_note = reason
+                        }
+                        return Ok(Task::none());
+                    }
+                };
+                match selection {
+                    Selection::Save => {
+                        s.searching = true;
+                        s.search_note = "Choose a destination…".into();
+                        return Ok(Task::perform(choose_torrent(input), move |v| {
+                            msg(TorrentSaved(epoch, v))
+                        }));
+                    }
+                    Selection::Add => {
+                        s.search_note.clear();
+                        if !s.connected || s.job_pending {
+                            return Err("Client unavailable. Try adding this result again.".into());
+                        }
+                        return Ok(self.service(Run(Command::Add(input))));
+                    }
+                    Selection::Automatic(target, query) => {
+                        // Re-check eligibility after the file or detail request, since
+                        // the client, library or user preferences may have changed.
+                        if !s.connected
+                            || s.job_pending
+                            || s.target.is_some()
+                            || s.preview.is_some()
+                            || s.busy.is_some()
+                            || s.source.query(&self.library, target.0, target.1).as_ref()
+                                != Some(&query)
+                            || !s
+                                .source
+                                .due(&self.library, &s.automatic, Utc::now(), |id| {
+                                    self.metadata.runtime(id)
+                                })
+                                .contains(&target)
+                        {
+                            return Ok(Task::none());
+                        }
+                        if !indexer::automatic_input(&input, &query) {
+                            s.auto_note = "The file name needs manual review.".into();
+                            return Ok(Task::none());
+                        }
+                        let hash = input.hash()?;
+                        let key = s.link_key(&hash);
+                        if self.library.transfers.contains_key(&key)
+                            || s.jobs.iter().any(|j| j.hash.eq_ignore_ascii_case(&hash))
+                        {
+                            return Ok(Task::none());
+                        }
+                        let cmd = s.add_command(input, Some(target.0))?;
+                        s.auto_note = format!("Automatic match · {query}");
+                        return Ok(s.run(cmd, Some((key, target))));
+                    }
+                }
+            }
+            TorrentSaved(epoch, result) if epoch == s.search_epoch => {
+                s.searching = false;
+                s.search_note = match result {
+                    Ok(Some(path)) => format!("Saved {}", path.display()),
+                    Ok(None) => "Save cancelled.".into(),
+                    Err(reason) => reason,
+                };
+            }
             Client(kind) => {
                 s.edit();
+                for rule in s.source.rules.values_mut() {
+                    rule.destination = Default::default();
+                }
                 s.config = Config {
                     kind,
                     host: format!("http://127.0.0.1:{}", kind.port()),
@@ -595,8 +813,11 @@ impl App {
             Magnet(v) => s.magnet = v,
             SaveClient => {
                 transfers::endpoint(&s.config.host)?;
-                if !s.source.url.trim().is_empty() {
+                if s.source.configured() {
                     s.source.validate()?;
+                }
+                for rule in s.source.rules.values() {
+                    rule.destination.validate(s.config.kind)?;
                 }
                 let encoded = serde_json::to_string(&(&s.config, &s.source))
                     .map_err(|_| "Cannot encode configuration.")?;
@@ -618,7 +839,7 @@ impl App {
                 s.edit();
                 (s.config, s.source) = settings;
                 s.edit_client = false;
-                s.show_source = !s.source.url.is_empty() && s.target.is_some();
+                s.show_source = s.source.configured() && s.target.is_some();
                 return Ok(self.service(Run(Command::List)));
             }
             ForgetClient => {
@@ -636,8 +857,11 @@ impl App {
             Link(show, episode) => {
                 s.reset_search();
                 s.target = Some((show, episode));
-                s.show_source = !s.source.url.is_empty();
-                s.term = indexer::query(&self.library, show, episode).unwrap_or_default();
+                s.show_source = s.source.configured();
+                s.term = s
+                    .source
+                    .query(&self.library, show, episode)
+                    .unwrap_or_default();
                 s.magnet.clear();
                 return Ok(self.update(Msg::Go(Page::Transfers)));
             }
@@ -660,9 +884,53 @@ impl App {
                     return Ok(self.service(Run(Command::Add(input))));
                 }
             }
+            Files(id) if s.connected && !s.job_pending => {
+                s.file_epoch += 1;
+                s.removing = None;
+                if s.files.as_ref().is_some_and(|(key, _)| *key == id) {
+                    s.files = None;
+                    return Ok(Task::none());
+                }
+                if !s.jobs.iter().any(|job| job.id == id) {
+                    return Err("Transfer is no longer available.".into());
+                }
+                s.files = Some((id.clone(), vec![]));
+                let epoch = s.file_epoch;
+                let remote = s.remote.clone();
+                let name = id.clone();
+                return Ok(Task::perform(
+                    async move {
+                        let mut guard = remote.lock().await;
+                        guard
+                            .as_mut()
+                            .ok_or("Reconnect to list files.")?
+                            .files(&name)
+                            .await
+                    },
+                    move |r| msg(Listed(epoch, id.clone(), r)),
+                ));
+            }
+            Listed(epoch, id, files) if s.file_epoch == epoch => {
+                s.files = None;
+                s.files = Some((id, files?));
+            }
+            AskRemove(id) => s.removing = id,
+            ConfirmRemove(id)
+                if !s.job_pending && s.connected && s.removing.as_deref() == Some(&id) =>
+            {
+                s.removing = None;
+                let job = s
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id)
+                    .ok_or("Transfer is no longer available.")?;
+                s.pending_removal = Some((id.clone(), s.link_key(&job.hash)));
+                return Ok(s.run(Command::Remove(id), None));
+            }
             Poll if s.connected && !s.job_pending && !s.searching => {
                 return Ok(self.service(Run(Command::List)));
             }
+            Run(Command::Remove(_)) => return Err("Confirm queue removal first.".into()),
             Run(cmd) if !s.job_pending => {
                 let link = if let Command::Add(input) = &cmd {
                     let hash = input.hash()?;
@@ -685,11 +953,16 @@ impl App {
                 {
                     s.pending_magnet = Some(s.magnet.clone());
                 }
+                let cmd = match cmd {
+                    Command::Add(input) => s.add_command(input, s.target.map(|t| t.0))?,
+                    other => other,
+                };
                 return Ok(s.run(cmd, link));
             }
             Finished(epoch, result, link) if epoch == s.generation => {
                 s.job_pending = false;
                 let pending_magnet = s.pending_magnet.take();
+                let pending_removal = s.pending_removal.take();
                 let auto_due = std::mem::take(&mut s.auto_due);
                 let jobs = match result {
                     Ok(j) => j,
@@ -700,11 +973,35 @@ impl App {
                     }
                 };
                 s.connected = true;
+                if s.files
+                    .as_ref()
+                    .is_some_and(|(key, _)| !jobs.iter().any(|j| j.id == *key))
+                {
+                    s.files = None;
+                    s.file_epoch += 1;
+                }
+                if s.removing
+                    .as_ref()
+                    .is_some_and(|key| !jobs.iter().any(|j| j.id == *key))
+                {
+                    s.removing = None;
+                }
                 s.jobs = jobs;
                 if pending_magnet.as_ref() == Some(&s.magnet) {
                     s.magnet.clear();
                 }
                 let mut links = self.library.transfers.clone();
+                if let Some((id, key)) = pending_removal {
+                    if s.jobs.iter().any(|j| j.id == id) {
+                        s.pending_removal = Some((id, key));
+                    } else if let Some((sid, _)) = links.remove(&key)
+                        && s.automatic.remove(&sid)
+                    {
+                        s.auto_note =
+                            "Automatic downloads paused for this show after removing a transfer."
+                                .into();
+                    }
+                }
                 if let Some((hash, target)) = link
                     && self
                         .library
@@ -728,8 +1025,10 @@ impl App {
                     })
                     .collect();
                 s.job_note = format!("Updated {}", Local::now().format("%H:%M:%S"));
-                if !complete.is_empty() || links != self.library.transfers {
-                    self.commit(|library| {
+                let count = complete.len();
+                let mut notice = Task::none();
+                if (!complete.is_empty() || links != self.library.transfers)
+                    && self.commit(|library| {
                         library.transfers = links;
                         for (sid, eid) in complete {
                             if let Some(ep) = library
@@ -741,11 +1040,15 @@ impl App {
                                 ep.marks.downloaded = true
                             }
                         }
-                    });
+                    })
+                {
+                    notice = self.transfer_notice(count);
                 }
-                if auto_due {
-                    return Ok(self.service(Auto));
-                }
+                return Ok(if auto_due {
+                    Task::batch([notice, self.service(Auto)])
+                } else {
+                    notice
+                });
             }
             _ => {}
         }
@@ -770,7 +1073,7 @@ mod tests {
         app.library.merge(Show {
             id: 2,
             name: "Bay".into(),
-            episodes: vec![airlume_core::Episode {
+            episodes: vec![tv_time_core::Episode {
                 id: 33,
                 title: "Winter".into(),
                 season: 1,
@@ -922,5 +1225,206 @@ mod tests {
         ));
         assert!(!app.services.connected);
         assert!(app.library.transfers.is_empty());
+    }
+    #[test]
+    fn removal_waits_for_client_before_unlinking_and_pauses_automation() {
+        let (_dir, mut app) = fixture();
+        let hash = "f".repeat(40);
+        let key = app.services.link_key(&hash);
+        app.library.transfers.insert(key.clone(), (2, 33));
+        app.services.automatic.insert(2);
+        app.services.connected = true;
+        let jobs = vec![Job {
+            id: "1".into(),
+            hash,
+            name: "A test".into(),
+            progress: 0.1,
+            complete: false,
+            paused: true,
+        }];
+        app.services.jobs = jobs.clone();
+        let _ = app.service(Event::ConfirmRemove("1".into()));
+        assert!(!app.services.job_pending);
+        let _ = app.service(Event::AskRemove(Some("1".into())));
+        let _ = app.service(Event::ConfirmRemove("1".into()));
+        assert!(app.services.job_pending);
+        let _ = app.service(Event::Finished(0, Ok(jobs), None));
+        assert!(app.library.transfers.contains_key(&key));
+        let _ = app.service(Event::Finished(0, Ok(vec![]), None));
+        assert!(!app.library.transfers.contains_key(&key));
+        assert!(app.services.automatic.is_empty());
+        assert!(!app.library.show(2).unwrap().episodes[0].marks.downloaded);
+    }
+
+    #[test]
+    fn changing_source_deactivates_automation_and_cancels_pending_selection() {
+        let (_dir, mut app) = fixture();
+        app.services.connected = true;
+        app.services.source.url = "https://example.org/index".into();
+        app.services.source.key = "test-key".into();
+        let _ = app.service(Event::Allow(2, true));
+        let _ = app.service(Event::Link(2, 33));
+        let epoch = app.services.search_epoch;
+        app.services.results.push(indexer::Candidate::default());
+        let _ = app.service(Event::SelectResult(epoch, 0, Selection::Add));
+        assert!(app.services.searching);
+        let pending = app.services.search_epoch;
+        let _ = app.service(Event::Engine(sources::Engine::Nyaa));
+        assert!(
+            app.services.results.is_empty()
+                && !app.services.searching
+                && app.services.automatic.is_empty()
+        );
+        let _ = app.service(Event::Resolved(
+            pending,
+            Selection::Add,
+            Ok(Input::Magnet(format!("magnet:?xt=urn:btih:{:040x}", 1))),
+        ));
+        assert!(!app.services.job_pending);
+        let _ = app.service(Event::Engine(sources::Engine::Torznab));
+        assert_eq!(app.services.source.key, "test-key");
+        assert_eq!(app.services.term, "Bay S01E02");
+    }
+
+    #[tokio::test]
+    async fn torznab_file_is_saved_or_submitted_only_after_selection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, mut app) = fixture();
+        let server = MockServer::start().await;
+        let name = "Bay.S01E02";
+        let bytes=format!("d4:infod6:lengthi1e4:name{}:{name}12:piece lengthi16384e6:pieces20:01234567890123456789ee",name.len()).into_bytes();
+        let input = Input::File(bytes.clone());
+        assert!(indexer::automatic_input(&input, "Bay S01E02"));
+        assert!(!indexer::automatic_input(&input, "Bay S01E03"));
+        let hash = input.hash().unwrap();
+        let body = r#"<rss><channel><item><title>Bay S01E02</title><enclosure type="application/x-bittorrent" url="/bay.torrent" /></item></channel></rss>"#;
+        Mock::given(path("/api"))
+            .and(query_param("q", "Bay S01E02"))
+            .and(query_param("apikey", "test"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fixture_bytes = bytes.clone();
+        Mock::given(path("/bay.torrent"))
+            .respond_with(move |r: &Request| {
+                assert!(r.url.query().is_none());
+                assert!(r.headers.get("authorization").is_none());
+                ResponseTemplate::new(200).set_body_bytes(fixture_bytes.clone())
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+        let added = Arc::new(AtomicBool::new(false));
+        let flag = added.clone();
+        let uploaded = bytes.clone();
+        Mock::given(method("POST"))
+            .and(path("/api/v2/torrents/add"))
+            .respond_with(move |r: &Request| {
+                assert!(r.body.windows(uploaded.len()).any(|v| v == uploaded));
+                flag.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_string("Ok.")
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let flag = added.clone();
+        Mock::given(path("/api/v2/torrents/info"))
+            .respond_with(move |_: &Request| {
+                ResponseTemplate::new(200).set_body_json(if flag.load(Ordering::SeqCst) {
+                    json!([{"hash":hash,"name":"Bay","progress":1.}])
+                } else {
+                    json!([])
+                })
+            })
+            .mount(&server)
+            .await;
+        drive(&mut app, Event::Client(Kind::Qbit)).await;
+        drive(&mut app, Event::Host(server.uri())).await;
+        drive(&mut app, Event::Run(Command::List)).await;
+        drive(
+            &mut app,
+            Event::SourceEdit("url", format!("{}/api", server.uri())),
+        )
+        .await;
+        drive(&mut app, Event::SourceEdit("key", "test".into())).await;
+        drive(&mut app, Event::Link(2, 33)).await;
+        drive(&mut app, Event::Search).await;
+        assert_eq!(app.services.results.len(), 1);
+        assert!(
+            !server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path() == "/bay.torrent")
+        );
+        let Input::File(downloaded) = app
+            .services
+            .source
+            .resolve(&app.services.results[0], true)
+            .await
+            .unwrap()
+        else {
+            panic!("Expected torrent")
+        };
+        let file = dir.path().join("Bay.torrent");
+        save_torrent(&file, &downloaded).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(save_torrent(&file, &downloaded).is_err());
+        assert!(save_torrent(&file.with_extension("txt"), &downloaded).is_err());
+        assert!(!added.load(Ordering::SeqCst));
+        let epoch = app.services.search_epoch;
+        drive(&mut app, Event::SelectResult(epoch, 0, Selection::Add)).await;
+        assert!(added.load(Ordering::SeqCst));
+        assert!(app.library.shows[0].episodes[0].marks.downloaded);
+    }
+
+    #[test]
+    fn independent_file_save_is_available_in_small_dark_and_light_windows() {
+        use iced_test::Simulator;
+        let (_dir, mut app) = fixture();
+        let _ = app.update(Msg::Go(Page::Transfers));
+        let _ = app.service(Event::Indexer);
+        let _ = app.service(Event::Engine(sources::Engine::Nyaa));
+        app.services.results.push(indexer::Candidate {
+            origin: Some(sources::Engine::Nyaa),
+            title: "Bay S01E02  ·  fixture".into(),
+            torrent: "https://example.org/mock.torrent".into(),
+            seeds: 12,
+            bytes: 120_000_000,
+            ..Default::default()
+        });
+        app.services.term = "Bay S01E02".into();
+        app.window = iced::Size::new(820., 590.);
+        for theme in [appearance::Appearance::Dark, appearance::Appearance::Light] {
+            app.display.appearance = theme;
+            let mut sim = Simulator::with_size(
+                iced::Settings {
+                    default_font: view::BODY,
+                    fonts: vec![
+                        view::GEIST.into(),
+                        view::GEIST_BOLD.into(),
+                        view::GEIST_SEMIBOLD.into(),
+                    ],
+                    ..Default::default()
+                },
+                app.window,
+                app.view(),
+            );
+            if let Some(folder) = std::env::var_os("TV_TIME_SCREENSHOTS") {
+                let folder = std::path::PathBuf::from(folder);
+                std::fs::create_dir_all(&folder).unwrap();
+                assert!(
+                    sim.snapshot(&view::theme(&app))
+                        .unwrap()
+                        .matches_image(folder.join(format!("sources-{theme}")))
+                        .unwrap()
+                );
+            }
+            sim.click("Save .torrent").unwrap();
+            assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(_,0,Selection::Save)))));
+            assert!(!app.services.connected && !app.services.job_pending);
+        }
     }
 }

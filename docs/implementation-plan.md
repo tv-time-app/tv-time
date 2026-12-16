@@ -1,4 +1,4 @@
-# Airlume implementation plan
+# TV Time implementation plan
 
 Build a local-first TV calendar in Rust with Iced. Preserve behavior through independently written requirements and tests. Use one source revision per build, with separate tooling and public releases. The tracking app must stay useful with every account and integration disabled.
 
@@ -37,16 +37,16 @@ The legacy tests focus on calendar loading, favorites, search and Trakt. Preserv
 
 ## Architecture
 
-- `airlume-tv/app` owns a Cargo workspace and lockfile. Keep calendar projections, identities, mark transitions and merge rules in a UI-independent Rust crate. The Iced shell owns navigation, drafts, request IDs and transient failures. Async provider responses return typed messages. Ignore stale responses.
+- `app` owns a Cargo workspace and lockfile. Keep calendar projections, identities, mark transitions and merge rules in a UI-independent Rust crate. The Iced shell owns navigation, drafts, request IDs and transient failures. Async provider responses return typed messages. Ignore stale responses.
 - Start with a versioned local snapshot, a single writer and atomic replacement in the user data directory. Treat malformed or newer files as recovery cases. Before large imports, benchmark a 50,000-episode library. Move to transactional redb tables and indexed air dates if snapshot latency harms interaction. Keep a versioned export format independent of storage.
 - Store UTC instants, derive local dates at display time and distinguish unknown time from midnight. Keep provider identifiers namespaced. Never match shows by title alone. Keep provider metadata separate from personal marks. Retain unresolved legacy marks for later mapping.
 - First discovery adapter uses [TVmaze](https://www.tvmaze.com/api) for keyless show search and episodes. Credit its CC BY-SA data separately from MIT code. Add Trakt for original account compatibility. Keep OAuth tokens in the OS credential store. Never ship a secret in the binary.
-- `airlume-tv/builder` owns reusable CI packaging. `airlume-tv/releases` controls draft publication from immutable app revisions. Build jobs need read access only. Keep release write permission in a separate job that never runs app code. Record commit, platform, toolchain and hashes.
-- Use MIT for original code in all three repositories. Keep platform packaging scripts and CI configuration outside the Rust runtime. No JavaScript frontend, WebView, NW.js or hosted Airlume service is required.
+- `builder` owns reusable CI packaging. `releases` controls draft publication from immutable app revisions. Build jobs need read access only. Keep release write permission in a separate job that never runs app code. Record commit, platform, toolchain and hashes.
+- Use MIT for original code in all three repositories. Keep platform packaging scripts and CI configuration outside the Rust runtime. No JavaScript frontend, WebView, NW.js or hosted TV Time service is required.
 
 ## Interface
 
-Use the [Afterglow desktop system](afterglow.md) for the six-row month, poster library and right inspector. Keep the calendar on the left when opening an episode. A top navigation capsule and an illustrated upcoming panel replace the earlier toolbar and background. Keep month jumping, filtered library search, season selection and full lists for crowded days.
+Use the [monochrome desktop system](monochrome.md). Keep the native title bar integrated with three top tabs on macOS. The calendar expands to fill available space. Open details on demand and show preferences in a single two-column popover. Search and watch status are the only Library header controls. Preserve original poster colors and use skeletons for missing artwork.
 
 A failed search must never hide saved shows. Distinguish an empty week from an empty library and from a failed refresh. Keep changes reversible, give destructive actions an explicit second step and never communicate state by color alone. Test at minimum supported size, high DPI and with keyboard navigation. Add artwork as optional decoration after the underlying workflows are usable.
 
@@ -67,9 +67,12 @@ Run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targe
 
 Before public stable distribution, verify signing identities, provider registrations, redistribution terms for optional feeds, and which legacy clients still have a testable API. Track unsupported integrations in the release notes. An adapter counts as supported only after an end-to-end test.
 
-## Preview 0.2 status
+## Preview 0.3 verification
 
-- The Rust desktop app implements local tracking, calendar navigation, a monthly unwatched list, search, artwork caching, library filtering, season selection, visibility, and watched and downloaded controls. It uses an atomic JSON store with an exclusive lock.
-- Trakt device authorization, additive history and collection review, native export and recovery, optional scheduled copies and migration from both legacy ID schemes are implemented. Uploads use mock coverage. Live verification was read-only for the account's viewing history.
-- Transmission, qBittorrent, aria2 and Deluge were exercised with a private local fixture. Torznab filtering and per-session automation use simulated service tests. Real external indexers and peer transfers have not been verified.
-- Remaining work includes week view, persistent scheduled metadata refresh, full translation and subtitle support, player integration, notifications and tray support, additional client adapters, richer numbering and source rules, conflict-aware deletion sync and cross-platform release validation.
+The native Rust workspace covers calendar and week navigation, season and day actions, local tracking, library filtering, metadata refresh, artwork, translated metadata, Trakt review, migration and recovery, transfers, source selection, automation rules, local playback, subtitles and desktop preferences. Common interface strings support English, Arabic, Spanish and French. Advanced settings and some statuses remain English. The older extension and mobile wrappers remain out of scope.
+
+- Run the default suite with the tiny-skia backend. Set TV_TIME_SCREENSHOTS to a fresh directory to inspect the Iced screens with synthetic shows. The suite exercises modal dismissal, retained selection, split settings, hidden toolbar actions, watch filters, calendar overflow, missing posters, loading states and provider failures.
+- Live read-only tests covered catalog browsing, artwork and reuse, details, numbering, weekly chart parsing and a temporary follow, watch, backup, remove and restore cycle. The account comparison was read-only. Uploads, deletion review, expired authorization, retry and partial results used simulated services.
+- Real disposable clients covered Transmission, qBittorrent, aria2, Deluge, rTorrent and BiglyBT. Local fixtures covered the other profiles. The repeatable Docker script exercises seven combinations across two images. It checks that queue removal leaves original bytes intact.
+- Synthetic source tests cover all 13 native profiles. The December 2026 diagnostic returned entries from The Pirate Bay, Knaben, LimeTorrents and Nyaa. ShowRSS recognized the request with no matches. Four sources returned HTTP 403. Others were unreachable, redirected, returned 404 or used different markup. Availability varies. The diagnostic never resolves a search result or contacts peers. File saving and client handoff use synthetic metadata in tests.
+- Local video handoff used a silent fixture. OpenSubtitles and Synology responses were simulated. Real hardware, notification delivery, accessibility with VoiceOver, complete localization, authenticated remote writes, independent Windows and Linux builds and public release signing remain unverified. The app does not implement every historical extension or client behavior.

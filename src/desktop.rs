@@ -1,0 +1,606 @@
+//! Machine preferences never cross devices through a library import.
+mod alerts;
+#[cfg(target_os = "macos")]
+mod menu;
+mod updates;
+
+use super::{App, Msg, Store};
+use chrono::{DateTime, Utc};
+use iced::{
+    Alignment::Center,
+    Element, Fill, Size, Subscription, Task, event, keyboard,
+    widget::{button, column, row, space, text, toggler},
+    window,
+};
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Write};
+use tempfile::NamedTempFile;
+
+const FILE: &str = "desktop.json";
+const MIN: Size = Size::new(820., 590.);
+const DEFAULT: Size = Size::new(1280., 860.);
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct Preferences {
+    // OS logical pixels, independent of both UI zoom and display DPI.
+    window: Option<[u32; 2]>,
+    zoom_delta: i8,
+    episodes: bool,
+    transfers: bool,
+    minimize: bool,
+    #[cfg(target_os = "macos")]
+    menu_bar: bool,
+}
+
+impl Preferences {
+    fn size(self, screen: Option<Size>) -> Size {
+        let stored = self
+            .window
+            .map(|[w, h]| Size::new(w as f32, h as f32))
+            .filter(|s| s.width >= MIN.width && s.height >= MIN.height)
+            .unwrap_or(DEFAULT);
+        // Reserve room for the system menus, title bar and dock. Never restore
+        // desktop coordinates that could belong to a disconnected display.
+        let upper = screen
+            .filter(|s| s.width > 0. && s.height > 0.)
+            .map(|s| {
+                Size::new(
+                    (s.width - 32.).max(MIN.width * 0.5),
+                    (s.height - 96.).max(MIN.height * 0.5),
+                )
+            })
+            .unwrap_or(DEFAULT);
+        Size::new(
+            stored.width.min(upper.width),
+            stored.height.min(upper.height),
+        )
+    }
+
+    fn zoom(self) -> f32 {
+        1. + self.zoom_delta.clamp(-2, 5) as f32 / 10.
+    }
+
+    fn save(self, store: &Store) -> std::io::Result<()> {
+        let mut tmp = NamedTempFile::new_in(&store.dir)?;
+        serde_json::to_writer(&mut tmp, &self)?;
+        tmp.flush()?;
+        tmp.persist(store.dir.join(FILE))?;
+        Ok(())
+    }
+}
+
+pub struct Desktop {
+    prefs: Preferences,
+    #[cfg(target_os = "macos")]
+    tray: Option<tray_icon::TrayIcon>,
+    dirty: bool,
+    ready: bool,
+    scale: f32,
+    alert_since: DateTime<Utc>,
+    alert_status: String,
+    checking: bool,
+    update_status: String,
+    available: bool,
+}
+
+impl Desktop {
+    pub fn load(store: Option<&Store>) -> Self {
+        let mut prefs: Preferences = store
+            .and_then(|s| fs::read(s.dir.join(FILE)).ok())
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default();
+        prefs.zoom_delta = prefs.zoom_delta.clamp(-2, 5);
+        Self {
+            prefs,
+            #[cfg(target_os = "macos")]
+            tray: None,
+            dirty: false,
+            ready: false,
+            scale: 1.,
+            alert_since: Utc::now(),
+            alert_status: String::new(),
+            checking: false,
+            update_status: String::new(),
+            available: false,
+        }
+    }
+
+    // A resize storm updates the in-memory size. Only flush on a settings
+    // change, blur, periodic tick or close.
+    fn layout(&mut self, physical: Size) -> Size {
+        let bounds = [
+            physical.width.round() as u32,
+            physical.height.round() as u32,
+        ];
+        if self.ready && self.prefs.window != Some(bounds) {
+            self.prefs.window = Some(bounds);
+            self.dirty = true;
+        }
+        self.scale = self
+            .prefs
+            .zoom()
+            .min(physical.width / MIN.width)
+            .min(physical.height / MIN.height)
+            .max(0.5);
+        Size::new(physical.width / self.scale, physical.height / self.scale)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Opened(window::Id),
+    Restore(window::Id, Option<Size>),
+    Close(window::Id),
+    Save,
+    Quit,
+    Tick,
+    Zoom(i8),
+    Episodes(bool),
+    Transfers(bool),
+    Minimize(bool),
+    #[cfg(target_os = "macos")]
+    MenuBar(bool),
+    #[cfg(target_os = "macos")]
+    Menu(menu::Action),
+    Notified(bool),
+    Check,
+    Checked(Result<Option<String>, String>),
+    Releases,
+}
+
+fn msg(e: Event) -> Msg {
+    Msg::Desktop(Box::new(e))
+}
+
+pub fn subscription() -> Subscription<Msg> {
+    #[cfg(target_os = "macos")]
+    {
+        Subscription::batch([window_input(), Subscription::run(menu::events)])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window_input()
+    }
+}
+
+fn window_input() -> Subscription<Msg> {
+    event::listen_with(|event, _, id| {
+        Some(msg(match event {
+            iced::Event::Window(window::Event::Opened { .. }) => Event::Opened(id),
+            iced::Event::Window(window::Event::CloseRequested) => Event::Close(id),
+            iced::Event::Window(window::Event::Unfocused) => Event::Save,
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if modifiers.command() && !modifiers.alt() =>
+            {
+                match key.as_ref() {
+                    keyboard::Key::Character("+" | "=") => Event::Zoom(1),
+                    keyboard::Key::Character("-") => Event::Zoom(-1),
+                    keyboard::Key::Character("0") => Event::Zoom(0),
+                    keyboard::Key::Character("q") => Event::Quit,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }))
+    })
+}
+
+impl App {
+    #[cfg(target_os = "macos")]
+    fn enable_menu(&mut self, on: bool) {
+        if !on {
+            self.desktop.tray = None;
+        } else if self.desktop.tray.is_none() {
+            match menu::install() {
+                Ok(handle) => self.desktop.tray = Some(handle),
+                Err(e) => self.error = Some(format!("Could not add the menu bar icon. {e}")),
+            }
+        }
+        self.desktop.prefs.menu_bar = self.desktop.tray.is_some();
+        self.desktop.dirty = true;
+        self.save_desktop();
+    }
+
+    pub fn desktop_scale(&self) -> f32 {
+        self.desktop.scale
+    }
+
+    pub fn desktop_resize(&mut self, logical: Size) -> Task<Msg> {
+        if logical.width < 1. || logical.height < 1. {
+            return Task::none();
+        }
+        let before = self.window;
+        if !self.desktop.ready {
+            self.window = logical;
+        } else {
+            // Iced's resize event already accounts for the current scale.
+            let factor = self.desktop.scale;
+            self.window = self
+                .desktop
+                .layout(Size::new(logical.width * factor, logical.height * factor));
+        }
+        if before.width < 1100. && self.window.width >= 1100. {
+            self.featured_art()
+        } else {
+            Task::none()
+        }
+    }
+
+    fn save_desktop(&mut self) {
+        if self.desktop.dirty
+            && let Some(store) = &self.store
+        {
+            match self.desktop.prefs.save(store) {
+                Ok(()) => self.desktop.dirty = false,
+                Err(e) => self.error = Some(format!("Could not save desktop settings. {e}")),
+            }
+        }
+    }
+
+    pub fn transfer_notice(&self, count: usize) -> Task<Msg> {
+        if count == 0 || !self.desktop.prefs.transfers {
+            return Task::none();
+        }
+        alerts::send(if count == 1 {
+            "One episode finished downloading.".into()
+        } else {
+            format!("{count} episodes finished downloading.")
+        })
+    }
+
+    pub fn desktop_event(&mut self, event: Event) -> Task<Msg> {
+        let desktop = &mut self.desktop;
+        match event {
+            #[cfg(target_os = "macos")]
+            Event::MenuBar(on) => self.enable_menu(on),
+            #[cfg(target_os = "macos")]
+            Event::Menu(action) if desktop.tray.is_some() => match action {
+                menu::Action::Show => {
+                    return window::oldest().then(|id| id.map(menu::show).unwrap_or_default());
+                }
+                menu::Action::Hide => {
+                    return window::oldest().then(|id| id.map(menu::hide).unwrap_or_default());
+                }
+                menu::Action::Quit => return self.desktop_event(Event::Quit),
+            },
+            Event::Opened(id) => {
+                #[cfg(target_os = "macos")]
+                if desktop.prefs.menu_bar {
+                    self.enable_menu(true);
+                }
+                return window::monitor_size(id).map(move |size| msg(Event::Restore(id, size)));
+            }
+            Event::Restore(id, screen) => {
+                let target = desktop.prefs.size(screen);
+                desktop.ready = true;
+                // Request the size at unit zoom. A synchronous size query
+                // immediately after resize still reports the old frame on macOS.
+                // Applying stored zoom to that stale frame compounds it when
+                // the actual resize event arrives.
+                if target == self.window {
+                    return self.desktop_resize(target);
+                }
+                let minimum = Size::new(MIN.width.min(target.width), MIN.height.min(target.height));
+                if minimum != MIN {
+                    // Small displays need a lower OS minimum. layout() keeps
+                    // the virtual content area large enough for the controls.
+                    return window::set_min_size(id, Some(minimum))
+                        .chain(window::resize(id, target));
+                }
+                return window::resize(id, target);
+            }
+            Event::Close(id) => {
+                self.save_desktop();
+                if self.desktop.prefs.minimize {
+                    #[cfg(target_os = "macos")]
+                    if self.desktop.tray.is_some() {
+                        return menu::hide(id);
+                    }
+                    return window::minimize(id, true);
+                }
+                return iced::exit();
+            }
+            Event::Quit => {
+                self.save_desktop();
+                return iced::exit();
+            }
+            Event::Save => self.save_desktop(),
+            Event::Zoom(step) => {
+                desktop.prefs.zoom_delta = if step == 0 {
+                    0
+                } else {
+                    (desktop.prefs.zoom_delta + step.signum()).clamp(-2, 5)
+                };
+                desktop.dirty = true;
+                let task = self.desktop_resize(self.window);
+                self.save_desktop();
+                return task;
+            }
+            Event::Episodes(on) => {
+                desktop.prefs.episodes = on;
+                desktop.alert_since = Utc::now();
+                desktop.alert_status.clear();
+                desktop.dirty = true;
+                self.save_desktop();
+            }
+            Event::Transfers(on) => {
+                desktop.prefs.transfers = on;
+                desktop.alert_status.clear();
+                desktop.dirty = true;
+                self.save_desktop();
+            }
+            Event::Minimize(on) => {
+                desktop.prefs.minimize = on;
+                desktop.dirty = true;
+                self.save_desktop();
+            }
+            Event::Tick => {
+                self.save_desktop();
+                let now = Utc::now();
+                let since = std::mem::replace(&mut self.desktop.alert_since, now);
+                if self.desktop.prefs.episodes
+                    && let Some(message) = alerts::airing(&self.library, since, now)
+                {
+                    return alerts::send(message);
+                }
+            }
+            Event::Notified(ok) => {
+                if ok {
+                    desktop.alert_status.clear();
+                } else {
+                    desktop.alert_status =
+                        "Notifications unavailable. Check your system settings.".into();
+                    return window::oldest().then(|id| {
+                        id.map(|id| {
+                            window::request_user_attention(
+                                id,
+                                Some(window::UserAttention::Informational),
+                            )
+                        })
+                        .unwrap_or_default()
+                    });
+                }
+            }
+            Event::Check if !desktop.checking => {
+                desktop.checking = true;
+                desktop.available = false;
+                desktop.update_status.clear();
+                return Task::perform(updates::check(updates::ENDPOINT), |r| {
+                    msg(Event::Checked(r))
+                });
+            }
+            Event::Checked(result) => {
+                desktop.checking = false;
+                desktop.available = matches!(result, Ok(Some(_)));
+                desktop.update_status = match result {
+                    Ok(Some(version)) => format!("TV Time {version} is available."),
+                    Ok(None) => "You have the latest stable version.".into(),
+                    Err(e) => e,
+                };
+            }
+            Event::Releases
+                if desktop.available && open::that_detached(updates::RELEASES).is_err() =>
+            {
+                desktop.update_status = format!("Visit {}", updates::RELEASES);
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    pub fn desktop_settings(&self) -> Element<'_, Msg> {
+        let d = &self.desktop;
+        let p = self.colors();
+        let control = move |label: String, event: Event| {
+            button(text(label).size(14))
+                .padding([7, 12])
+                .on_press(msg(event))
+                .style(move |_, s| {
+                    button::Style {
+                        text_color: p.ink,
+                        border: iced::border::rounded(22),
+                        ..Default::default()
+                    }
+                    .with_background(match s {
+                        button::Status::Hovered => p.ink.scale_alpha(0.16),
+                        button::Status::Pressed => p.ink.scale_alpha(0.25),
+                        _ => p.control,
+                    })
+                })
+        };
+        let shown = (d.scale * 100.).round() as u32;
+        let zoom = row![
+            text("Zoom").size(15),
+            space().width(Fill),
+            control("−".into(), Event::Zoom(-1)),
+            control(format!("{shown}%"), Event::Zoom(0)),
+            control("+".into(), Event::Zoom(1))
+        ]
+        .spacing(6)
+        .align_y(Center);
+        let mut panel = column![zoom].spacing(14).width(Fill);
+        if d.prefs.zoom() > d.scale + 0.005 {
+            panel = panel.push(
+                text(format!(
+                    "Enlarge the window to reach {}%.",
+                    (d.prefs.zoom() * 100.).round()
+                ))
+                .size(13)
+                .color(p.muted),
+            );
+        }
+        panel = panel
+            .push(
+                toggler(d.prefs.episodes)
+                    .label("Notify when episodes air")
+                    .text_size(15)
+                    .on_toggle(|v| msg(Event::Episodes(v))),
+            )
+            .push(
+                toggler(d.prefs.transfers)
+                    .label("Notify when downloads finish")
+                    .text_size(15)
+                    .on_toggle(|v| msg(Event::Transfers(v))),
+            );
+        if !d.alert_status.is_empty() {
+            panel = panel.push(text(&d.alert_status).size(13).color(p.muted));
+        }
+        let close_label = "Minimize on close";
+        #[cfg(target_os = "macos")]
+        let close_label = {
+            panel = panel.push(
+                toggler(d.prefs.menu_bar)
+                    .label("Show in menu bar")
+                    .text_size(15)
+                    .on_toggle(|v| msg(Event::MenuBar(v))),
+            );
+            if d.tray.is_some() {
+                "Hide on close"
+            } else {
+                close_label
+            }
+        };
+        panel = panel.push(
+            toggler(d.prefs.minimize)
+                .label(close_label)
+                .text_size(15)
+                .on_toggle(|v| msg(Event::Minimize(v))),
+        );
+        if d.prefs.minimize {
+            panel = panel.push(
+                text("TV Time keeps running until you quit.")
+                    .size(13)
+                    .color(p.muted),
+            );
+        }
+        panel = panel.push(
+            row![
+                text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .size(13)
+                    .color(p.muted),
+                space().width(Fill),
+                control(
+                    if d.checking {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    }
+                    .into(),
+                    Event::Check
+                )
+            ]
+            .align_y(Center),
+        );
+        if !d.update_status.is_empty() {
+            panel = panel.push(text(&d.update_status).size(13).color(p.muted));
+        }
+        if d.available {
+            panel = panel.push(control("View releases".into(), Event::Releases));
+        }
+        if d.prefs.minimize {
+            panel = panel.push(control("Quit TV Time".into(), Event::Quit));
+        }
+        panel.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+
+    #[test]
+    fn restores_within_smaller_monitor_and_keeps_zoom_readable() {
+        let mut d = Desktop::load(None);
+        d.ready = true;
+        d.prefs.window = Some([2900, 2010]);
+        let target = d.prefs.size(Some(Size::new(1366., 768.)));
+        assert_eq!(target, Size::new(1334., 672.));
+        d.prefs.zoom_delta = 5;
+        let logical = d.layout(target);
+        assert!(logical.width >= MIN.width && logical.height >= MIN.height - 0.01);
+        assert!(d.scale > 1. && d.scale < 1.5);
+        assert_eq!(d.layout(MIN), MIN);
+        assert_eq!(d.scale, 1.);
+        d.layout(Size::new(2000., 1400.));
+        assert_eq!(d.scale, 1.5);
+        let small = d.prefs.size(Some(Size::new(800., 600.)));
+        assert_eq!(small, Size::new(768., 504.));
+        let logical = d.layout(small);
+        assert!(logical.width >= MIN.width && logical.height >= MIN.height - 0.01);
+        d.prefs.window = Some([0, 0]);
+        assert_eq!(d.prefs.size(None), DEFAULT);
+    }
+
+    #[test]
+    fn device_preferences_persist_independently_and_bad_settings_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().to_owned()));
+        assert!(
+            !app.desktop.prefs.episodes
+                && !app.desktop.prefs.transfers
+                && !app.desktop.prefs.minimize
+        );
+        app.desktop.ready = true;
+        let _ = app.desktop_resize(Size::new(1240., 840.));
+        let _ = app.desktop_event(Event::Zoom(1));
+        assert_eq!(app.desktop_scale(), 1.1);
+        let _ = app.desktop_event(Event::Episodes(true));
+        let _ = app.desktop_event(Event::Transfers(true));
+        let _ = app.desktop_event(Event::Minimize(true));
+        assert_eq!(Desktop::load(app.store.as_ref()).prefs, app.desktop.prefs);
+        assert!(!dir.path().join("library.json").exists());
+        let _ = app.desktop_event(Event::Zoom(0));
+        assert_eq!(app.window, Size::new(1240., 840.));
+        let _ = app.desktop_resize(Size::new(0., 0.));
+        assert_eq!(app.desktop.prefs.window, Some([1240, 840]));
+        fs::write(dir.path().join(FILE), "invalid").unwrap();
+        assert_eq!(
+            Desktop::load(app.store.as_ref()).prefs,
+            Preferences::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_monitors_restores_new_size_before_reapplying_zoom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().to_owned()));
+        let id = window::Id::unique();
+        let size = Size::new(1098., 702.);
+        app.desktop.prefs.window = Some([1098, 702]);
+        app.desktop.prefs.zoom_delta = 1;
+        let mut events =
+            into_stream(app.desktop_event(Event::Restore(id, Some(Size::new(1728., 1117.)))))
+                .unwrap();
+        assert!(
+            matches!(events.next().await,Some(Action::Window(window::Action::Resize(i,s))) if i==id && s==size)
+        );
+        assert!(events.next().await.is_none());
+        let _ = app.desktop_resize(size);
+        assert_eq!(app.desktop_scale(), 1.1);
+        let _ = app.desktop_event(Event::Zoom(1));
+        assert_eq!(app.desktop.prefs.window, Some([1098, 702]));
+        assert!((app.window.height - MIN.height).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn close_quits_by_default_and_minimizes_only_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().to_owned()));
+        let id = window::Id::unique();
+        let mut close = into_stream(app.desktop_event(Event::Close(id))).unwrap();
+        assert!(matches!(close.next().await, Some(Action::Exit)));
+        let _ = app.desktop_event(Event::Minimize(true));
+        let mut close = into_stream(app.desktop_event(Event::Close(id))).unwrap();
+        assert!(
+            matches!(close.next().await,Some(Action::Window(window::Action::Minimize(i,true))) if i==id)
+        );
+        assert_eq!(app.transfer_notice(1).units(), 0);
+        let _ = app.desktop_event(Event::Transfers(true));
+        assert_eq!(app.transfer_notice(0).units(), 0);
+        // Only inspect the queued task. Tests never publish a real alert.
+        assert!(app.transfer_notice(1).units() > 0);
+    }
+}

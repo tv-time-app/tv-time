@@ -78,6 +78,8 @@ pub struct Library {
     pub paired: bool,
     pub specials: bool,
     #[serde(default)]
+    pub specials_by_show: BTreeMap<u64, bool>,
+    #[serde(default)]
     pub monday_first: bool,
     #[serde(default)]
     pub hide_art: bool,
@@ -94,6 +96,7 @@ impl Default for Library {
             aliases: Default::default(),
             paired: true,
             specials: true,
+            specials_by_show: Default::default(),
             monday_first: false,
             hide_art: false,
         }
@@ -111,6 +114,12 @@ pub fn calendar_origin(day: NaiveDate, monday_first: bool) -> NaiveDate {
 }
 
 impl Library {
+    pub fn includes_specials(&self, id: u64) -> bool {
+        self.specials_by_show
+            .get(&id)
+            .copied()
+            .unwrap_or(self.specials)
+    }
     pub fn show(&self, id: u64) -> Option<&Show> {
         self.shows.iter().find(|s| s.id == id)
     }
@@ -160,7 +169,7 @@ impl Library {
                 continue;
             }
             for ep in &show.episodes {
-                if ep.special && !self.specials {
+                if ep.special && !self.includes_specials(show.id) {
                     continue;
                 }
                 let Some(instant) = ep.airs else { continue };
