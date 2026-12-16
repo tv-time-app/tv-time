@@ -13,7 +13,7 @@ const COVER_GAP: f32 = 9.;
 impl App {
     pub(super) fn gallery(&self) -> Ui<'_> {
         if self.page == Page::Discover && self.charts.visible {
-            return self.chart_view();
+            return responsive(move |size| self.movie_grid(size)).into();
         }
         // Use the space left by the inspector, including during a resize.
         responsive(move |size| self.shelf(size)).into()
@@ -78,20 +78,8 @@ impl App {
         let width = size.width;
         let lang = self.display.language;
         let discover = self.page == Page::Discover;
-        let compact = width
-            < if lang == Language::English {
-                996.
-            } else {
-                1170.
-            };
-        let inset = if compact { 14. } else { 20. };
-        let available = (width - inset * 2. - SCROLL_SPACE).max(1.);
-        let columns = if !discover && self.display.list {
-            1.
-        } else {
-            ((available + GUTTER) / 156.).floor().max(1.)
-        };
-        let cover_width = (available + GUTTER) / columns - GUTTER;
+        let (inset, columns, cover_width) =
+            gallery_geometry(width, lang, !discover && self.display.list);
         let mut grid = Grid::new()
             .columns(columns as usize)
             .height(iced::Shrink)
@@ -393,6 +381,142 @@ fn tile<'a>(
             tooltip::Position::Top,
         )
         .gap(6)
+        .into()
+    }
+}
+
+fn gallery_geometry(width: f32, lang: Language, list: bool) -> (f32, f32, f32) {
+    let compact = width
+        < if lang == Language::English {
+            996.
+        } else {
+            1170.
+        };
+    let inset = if compact { 14. } else { 20. };
+    let available = (width - inset * 2. - SCROLL_SPACE).max(1.);
+    let columns = if list {
+        1.
+    } else {
+        ((available + GUTTER) / 156.).floor().max(1.)
+    };
+    let cover_width = (available + GUTTER) / columns - GUTTER;
+    (inset, columns, cover_width)
+}
+
+impl App {
+    fn movie_grid(&self, size: Size) -> Ui<'_> {
+        let charts = &self.charts;
+        let (inset, columns, width) = gallery_geometry(size.width, self.display.language, false);
+        let mut grid = Grid::new()
+            .columns(columns as usize)
+            .height(iced::Shrink)
+            .spacing(GUTTER);
+        let mut body = column![].spacing(12);
+        if let Some(error) = &charts.error {
+            body = body.push(note(error));
+        }
+        if let Some(week) = charts.latest() {
+            let filter = charts.filter.trim().to_lowercase();
+            let mut count = 0;
+            for (index, movie) in week.entries.iter().enumerate() {
+                if !movie.title.to_lowercase().contains(&filter) {
+                    continue;
+                }
+                count += 1;
+                let poster = movie
+                    .imdb
+                    .filter(|_| !self.library.hide_art)
+                    .and_then(|id| charts.poster(id));
+                let caption = format!("IMDb {}   ·   {}", movie.rating, movie.previous);
+                let base = tile(
+                    width,
+                    index as u64,
+                    &movie.title,
+                    poster,
+                    false,
+                    caption,
+                    movie
+                        .imdb
+                        .map(|_| Msg::Chart(charts::Event::Movie(index, false))),
+                );
+                let number = container(
+                    text(movie.rank.to_string())
+                        .size(width * 0.40)
+                        .font(DISPLAY)
+                        .color(Color::WHITE),
+                )
+                .align_bottom(width * COVER_RATIO)
+                .width(Fill)
+                .padding([0, 10])
+                .style(|_| {
+                    container::Style::default()
+                        .background(
+                            iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                                .add_stop(0., Color::TRANSPARENT)
+                                .add_stop(0.53, Color::TRANSPARENT)
+                                .add_stop(1., Color::BLACK.scale_alpha(0.86)),
+                        )
+                        .border(iced::border::rounded(COVER_RADIUS))
+                });
+                let mut card = stack![base, number];
+                if movie.trailer.is_some() {
+                    let play = button(
+                        container(icon("M7 4L20 12L7 20Z").width(15).height(15).style(|_, _| {
+                            svg::Style {
+                                color: Some(Color::WHITE),
+                            }
+                        }))
+                        .center(30),
+                    )
+                    .padding(0)
+                    .style(|_, state| {
+                        button::Style {
+                            border: iced::border::rounded(15),
+                            ..Default::default()
+                        }
+                        .with_background(Color::BLACK.scale_alpha(
+                            if state == button::Status::Hovered {
+                                0.94
+                            } else {
+                                0.62
+                            },
+                        ))
+                    })
+                    .on_press(Msg::Chart(charts::Event::Movie(index, true)));
+                    card = card.push(
+                        container(self.hint(play, "Trailer".into()))
+                            .align_right(Fill)
+                            .padding(9),
+                    );
+                }
+                grid = grid.push(card);
+            }
+            if count == 0 {
+                body = body.push(note("No matching movies."));
+            }
+            body = body.push(grid).push(
+                note(format!(
+                    "TorrentFreak   ·   {}",
+                    week.date.format("%B %-d, %Y")
+                ))
+                .size(12),
+            );
+        } else if charts.loading {
+            for i in 0..10 {
+                grid = grid.push(loading_tile(width, i));
+            }
+            body = body.push(grid);
+        }
+        container(
+            scroll_area(
+                body.width(Fill)
+                    .padding(iced::Padding::default().right(SCROLL_SPACE).bottom(24)),
+            )
+            .height(Fill),
+        )
+        .padding(iced::Padding::default().top(8).left(inset).right(inset))
+        .width(Fill)
+        .height(Fill)
         .into()
     }
 }

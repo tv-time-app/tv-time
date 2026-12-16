@@ -5,10 +5,7 @@ use iced::widget::row;
 
 const LENS: &str = "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21";
 const PREV: &str = "M15 5L8 12L15 19";
-const NEXT: &str = "M9 5L16 12L9 19";
 const FUNNEL: &str = "M3 5H21L14 13V19L10 21V13Z";
-const MONTH: &str = "M5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19V6Q3 4 5 4M7 2V6M17 2V6M3 9H21M9 9V21M15 9V21M3 15H21";
-const WEEK: &str = "M5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19V6Q3 4 5 4M7 2V6M17 2V6M3 9H21M7 13V17M12 13V17M17 13V17";
 
 fn split<'a>() -> Ui<'a> {
     container(space().width(1).height(15))
@@ -186,15 +183,7 @@ impl App {
                 .align_y(Center)
                 .spacing(if self.window.width < 980. { 1 } else { 4 });
         match self.page {
-            Page::Schedule if !self.backlog => {
-                let weekly = self.week.is_some();
-                tools=tools.push(tool("previous",lang.label(if weekly {"Previous week"} else {"Previous month"}),PREV,false,Msg::Month(-1)))
-                    .push(tool("today",lang.label("Today"),"M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12M12 1V5M12 19V23M1 12H5M19 12H23M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12",false,Msg::MonthHome))
-                    .push(tool("next",lang.label(if weekly {"Next week"} else {"Next month"}),NEXT,false,Msg::Month(1)))
-                    .push(split())
-                    .push(self.top_icon("month",lang.label("Month"),MONTH,!weekly,weekly.then_some(Msg::SwitchWeek)))
-                    .push(self.top_icon("week",lang.label("Week"),WEEK,weekly,(!weekly).then_some(Msg::SwitchWeek)));
-            }
+            Page::Schedule if !self.backlog => {}
             Page::Schedule => {
                 tools = tools.push(tool(
                     "back",
@@ -312,7 +301,7 @@ impl App {
                 ))
             }
         }
-        if !self.charts.visible {
+        if !self.charts.visible && (self.page != Page::Schedule || self.backlog) {
             tools = tools.push(split());
         }
         let settings = button(
@@ -401,12 +390,29 @@ impl App {
         } else {
             16.
         };
+        let calendar = self.page == Page::Schedule && !self.backlog;
+        let right: Ui = if calendar {
+            container(
+                row![self.top_search(), self.top_actions()]
+                    .spacing(8)
+                    .align_y(Center),
+            )
+            .max_width(360)
+            .width(Fill)
+            .into()
+        } else {
+            self.top_actions()
+        };
         let bar = row![
-            container(self.top_search())
-                .width(Fill)
-                .padding(iced::Padding::default().left(inset).right(10)),
+            container(if calendar {
+                space().into()
+            } else {
+                self.top_search()
+            })
+            .width(Fill)
+            .padding(iced::Padding::default().left(inset).right(10)),
             container(tabs).id("tabs"),
-            container(self.top_actions()).align_right(Fill)
+            container(right).align_right(Fill)
         ]
         .align_y(Center)
         .height(48)

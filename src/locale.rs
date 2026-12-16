@@ -1,5 +1,5 @@
 //! Local UI copy, separate from metadata language and user-provided titles.
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -218,24 +218,7 @@ impl Language {
             format!("{} {} {}", self.weekday(d), d.day(), self.short(d))
         }
     }
-    pub fn week(self, d: NaiveDate) -> String {
-        let end = d + Days::new(6);
-        if self == Self::English {
-            format!(
-                "{} – {}",
-                d.format("%b %-d"),
-                end.format(if d.month() == end.month() {
-                    "%-d, %Y"
-                } else {
-                    "%b %-d, %Y"
-                })
-            )
-        } else if end.month() == d.month() {
-            format!("{} – {}", d.day(), self.date(end))
-        } else {
-            format!("{} {} – {}", d.day(), self.short(d), self.date(end))
-        }
-    }
+
     pub fn episodes(self, n: usize) -> String {
         let singular = n == 1;
         let unit = match self {
@@ -338,10 +321,9 @@ mod tests {
     #[test]
     fn translated_dates() {
         let d = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
-        assert_eq!(Language::English.week(d), "Dec 27 – Jan 2, 2027");
+
         assert_eq!(Language::Arabic.weekday(d), "الأحد");
         assert_eq!(Language::French.month(d), "décembre 2026");
-        assert_eq!(Language::Spanish.week(d), "27 dic – 2 ene 2027");
     }
     #[test]
     fn prefs_keep_legacy_and_unknown_languages() {

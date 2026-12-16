@@ -40,7 +40,7 @@ fn click(app: &mut App, label: &str) {
         let _ = app.update(msg);
     }
 }
-fn snapshot(app: &App, name: &str) {
+pub(crate) fn snapshot(app: &App, name: &str) {
     if let Some(dir) = std::env::var_os("TV_TIME_SCREENSHOTS") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -234,7 +234,7 @@ fn desktop_navigation() {
 }
 
 #[test]
-fn appearance_week_and_library_controls() {
+fn appearance_month_and_library_controls() {
     let (dir, mut app) = fixture();
     app.window = Size::new(1180., 780.);
     click_icon(&mut app, "settings");
@@ -249,15 +249,13 @@ fn appearance_week_and_library_controls() {
     snapshot(&app, "appearance");
     click(&mut app, "Close");
     snapshot(&app, "light");
-    click_icon(&mut app, "week");
-    assert_eq!(app.week, Some(app.today));
-    snapshot(&app, "week");
+    for id in ["previous", "next", "today", "month", "week"] {
+        assert!(render(&app).find(iced::widget::Id::new(id)).is_err());
+    }
     let _ = app.update(Msg::Month(1));
-    assert_eq!(app.week, Some(app.today + chrono::Days::new(7)));
-    click_icon(&mut app, "today");
-    assert_eq!(app.week, Some(app.today));
-    click_icon(&mut app, "month");
-    assert_eq!(app.week, None);
+    assert_eq!(app.start.month(), 6);
+    let _ = app.update(Msg::MonthHome);
+    assert_eq!(app.start.month(), 5);
     click(&mut app, "Library");
     click_icon(&mut app, "settings");
     click(&mut app, "Library & metadata");
@@ -778,7 +776,7 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
     let (_dir, mut app) = fixture();
     app.window = Size::new(1280., 860.);
     app.display.appearance = Appearance::Light;
-    app.week = Some(app.today);
+
     let show = app.library.shows.iter_mut().find(|s| s.id == 0).unwrap();
     show.name = "A Knight of the Seven Kingdoms".into();
     show.episodes[2].season = 2;
@@ -861,55 +859,7 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
 }
 
 #[test]
-fn week_aligns_rows_after_long_or_empty_titles() {
-    let (_dir, mut app) = fixture();
-    app.week = Some(app.today);
-    app.library.shows.clear();
-    for (i, name) in [
-        "The longest series name in the world and a very long subtitle",
-        "Brief",
-        "East",
-        "West",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let ep = Episode {
-            id: i as u64,
-            season: 1,
-            number: Some(1),
-            special: false,
-            marks: Default::default(),
-            title: if i == 0 {
-                "A long title with a forced\nline break and more text for the second and third lines".into()
-            } else {
-                String::new()
-            },
-            airs: Some(
-                Local
-                    .with_ymd_and_hms(2026, 5, 11 + (i as u32 % 2), 9 + i as u32, 0, 0)
-                    .unwrap()
-                    .to_utc(),
-            ),
-        };
-        app.library.merge(Show {
-            id: i as u64,
-            name: name.to_string(),
-            episodes: vec![ep],
-        });
-    }
-    for width in [820., 1280.] {
-        app.window = Size::new(width, 740.);
-        let mut sim = render(&app);
-        let left = sim.find("East").unwrap().visible_bounds().unwrap();
-        let right = sim.find("West").unwrap().visible_bounds().unwrap();
-        assert!((left.y - right.y).abs() < 0.5);
-        assert!(left.height <= 18. && right.height <= 18.);
-    }
-}
-
-#[test]
-fn floating_controls_keep_search_and_bulk_edits_in_scope() {
+fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
     use iced::widget::Id;
     let (_dir, mut app) = fixture();
     for width in [820., 1440.] {

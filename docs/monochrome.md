@@ -4,14 +4,14 @@
 
 ## Navigation
 
-On macOS, draw behind the transparent title bar and keep the system window buttons. Keep search on the left, Calendar, Library and Discover centered, and page actions plus Settings on the right. Use a flat 48-point bar. Only the active tab has a filled capsule. Keep Settings as a text button. Omit a second gallery heading. Use the full window width even when the inspector is visible. Leave open space for dragging. The main window has no permanent sidebar. On other desktops, keep the operating system frame.
+On macOS, draw behind the transparent title bar and keep the system window buttons. Keep calendar search beside Settings and gallery search on the left, Calendar, Library and Discover centered, and page actions plus Settings on the right. Use a flat 48-point bar. Only the active tab has a filled capsule. Keep Settings as a text button. Omit a second gallery heading. Use the full window width even when the inspector is visible. Leave open space for dragging. The main window has no permanent sidebar. On other desktops, keep the operating system frame.
 
 Use a single centered Settings dialog with a section list on the left and one scrollable pane on the right. Opening preferences preserves the current tab, date and inspector. Escape, Close and a click outside dismiss the dialog. Use Command-comma or Ctrl-comma to open it. Trakt and backups live under Sync & backups.
 
 ## Calendar and library
 
-- Display four to six weeks as needed. Use the device time zone and respect the selected week start. Give the current date a filled circle. Use thin dividers for day boundaries. Highlight only the hovered date, episode or watch control in both Month and Week. Keep today visible while hovering elsewhere. A check indicates watched episodes. Open the inspector to see every item on a crowded day.
-- At smaller sizes, show a count in place of clipped listings. Allow independent scrolling in week columns. Use aligned slots with one line each for show, episode and time. Keep the caption slot even if the episode is unnamed. Reveal full titles on hover. Keep week and month navigation accessible with a detail inspector open.
+- Display four to six weeks as needed. Use the device time zone and respect the selected week start. Give the current date a filled circle. Use thin dividers for day boundaries. Highlight only the hovered date, episode or watch control in the month grid. Keep today visible while hovering elsewhere. A check indicates watched episodes. Open the inspector to see every item on a crowded day.
+- At smaller sizes, show a count in place of clipped listings. Open month navigation from the date heading or use the keyboard arrows. Reveal complete titles on hover.
 - In Library, show the total saved count in the watch filter tooltip. Group the genre and status icons on the right. Keep the local filter on the left. Count eligible aired episodes for the filter. Upcoming-only shows are included in All shows.
 - Use the same genre icon in Discover. Keep each tab’s filters independent. Search as the user types and show more titles as the bottom of the grid approaches.
 - Use one inset right-hand card for dates, month navigation and shows. Keep the header and scope controls fixed. Scroll only the list. Preserve the current selection when dismissing torrent search.

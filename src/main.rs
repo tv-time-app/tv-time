@@ -112,7 +112,7 @@ enum Msg {
     Desktop(Box<desktop::Event>),
     Metadata(Box<metadata::Event>),
     Media(Box<media::Event>),
-    SwitchWeek,
+
     ExpandShow,
     Chart(charts::Event),
     DownloadSeason(u64, Option<u32>),
@@ -180,7 +180,7 @@ struct App {
     metadata: metadata::Metadata,
     display: DisplayPrefs,
     system_mode: iced::theme::Mode,
-    week: Option<NaiveDate>,
+
     expanded_show: bool,
     settings: Option<view::Section>,
     backdrop: Option<u64>,
@@ -423,7 +423,7 @@ impl App {
             metadata: metadata::Metadata::load(store.as_ref()),
             display: DisplayPrefs::load(store.as_ref()),
             system_mode: iced::theme::Mode::None,
-            week: None,
+
             expanded_show: false,
             settings: Default::default(),
             backdrop: None,
@@ -581,22 +581,7 @@ impl App {
                     }
                 });
             }
-            Msg::SwitchWeek => {
-                let anchor = self.day.unwrap_or_else(|| {
-                    if self.start == self.today.with_day(1).unwrap() {
-                        self.today
-                    } else {
-                        self.start
-                    }
-                });
-                self.week = if self.week.is_some() {
-                    None
-                } else {
-                    Some(anchor)
-                };
-                self.start = anchor.with_day(1).unwrap();
-                return self.update(Msg::Go(Page::Schedule));
-            }
+
             Msg::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use keyboard::{Key, key::Named};
                 if self.services.finder.is_some() {
@@ -665,7 +650,6 @@ impl App {
                     && let Some(date) = NaiveDate::from_ymd_opt(year, m, 1)
                 {
                     self.start = date;
-                    self.week = None;
                 }
             }
             Msg::WatchFilter(filter) => {
@@ -792,10 +776,7 @@ impl App {
             Msg::BackupDone(result) => self.backups.finish(result),
             Msg::Tick => {
                 let now = Local::now().date_naive();
-                if self.week.is_none()
-                    && self.start == self.today.with_day(1).unwrap()
-                    && self.day.is_none()
-                {
+                if self.start == self.today.with_day(1).unwrap() && self.day.is_none() {
                     self.start = now.with_day(1).unwrap();
                 }
                 self.today = now;
@@ -819,30 +800,13 @@ impl App {
                 ]);
             }
             Msg::MonthHome => {
-                if self.week.is_some() {
-                    self.week = Some(self.today)
-                }
                 self.start = self.today.with_day(1).unwrap();
                 return self.update(Msg::Go(Page::Schedule));
             }
             Msg::Month(step) => {
                 self.cancel();
                 self.page = Page::Schedule;
-                if let Some(anchor) = self.week {
-                    let date = if step == 0 {
-                        self.today
-                    } else {
-                        anchor + chrono::TimeDelta::days(i64::from(step) * 7)
-                    };
-                    if (1..=9999).contains(&date.year()) {
-                        self.week = Some(date);
-                        self.start = date.with_day(1).unwrap();
-                    }
-                    self.day = None;
-                    self.selection = None;
-                    self.backlog = false;
-                    return Task::none();
-                }
+
                 self.start = match step {
                     0 => self.today.with_day(1).unwrap(),
                     1 if self.start.year() < 9999 || self.start.month() != 12 => {

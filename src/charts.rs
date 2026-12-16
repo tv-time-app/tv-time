@@ -1,12 +1,6 @@
 //! The optional weekly chart shows rankings only. Never interpret source HTML
 //! as navigation, commands or a transfer. Rebuild external links from IDs.
 use super::*;
-use crate::view::skeleton;
-use iced::{
-    Alignment::Center,
-    Element, Fill,
-    widget::{button, column, container, row, scrollable, space, text},
-};
 use scraper::{ElementRef, Html, Selector};
 
 #[derive(Default)]
@@ -17,21 +11,21 @@ pub struct Charts {
     archive: Vec<Week>,
     posters: std::collections::HashMap<u64, iced::widget::image::Handle>,
     pub current: usize,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Week {
-    date: NaiveDate,
-    entries: Vec<Movie>,
+    pub(crate) date: NaiveDate,
+    pub(crate) entries: Vec<Movie>,
 }
 #[derive(Clone, Debug)]
-struct Movie {
-    rank: u8,
-    previous: String,
-    title: String,
-    imdb: Option<u64>,
-    rating: String,
-    trailer: Option<String>,
+pub(crate) struct Movie {
+    pub(crate) rank: u8,
+    pub(crate) previous: String,
+    pub(crate) title: String,
+    pub(crate) imdb: Option<u64>,
+    pub(crate) rating: String,
+    pub(crate) trailer: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -239,121 +233,48 @@ impl App {
         }
         Task::none()
     }
-    pub fn chart_view(&self) -> Element<'_, Msg> {
-        use Event::*;
-        let s = &self.charts;
-        let p = self.colors();
-        let action = |label: &'static str, e: Event, enabled| {
-            button(text(label).size(14))
-                .padding([8, 12])
-                .on_press_maybe(if enabled { Some(Msg::Chart(e)) } else { None })
-                .style(move |_, state| {
-                    iced::widget::button::Style {
-                        border: iced::border::rounded(22),
-                        text_color: if enabled { p.ink } else { p.muted },
-                        ..Default::default()
-                    }
-                    .with_background(
-                        if state == iced::widget::button::Status::Hovered {
-                            p.line
-                        } else {
-                            p.control
-                        },
-                    )
-                })
-        };
-        let mut page = column![].spacing(16).max_width(860);
-        if let Some(err) = &s.error {
-            page = page.push(text(err).color(p.accent))
-        }
-        if s.loading && s.archive.is_empty() {
-            page = page.push(skeleton(218, 16, 8.));
-            let mut rows = column![].spacing(16);
-            for width in [244, 172, 280, 190, 246, 164, 211, 227, 158, 265] {
-                rows = rows.push(
-                    row![
-                        skeleton(26, 16, 5.),
-                        skeleton(52, 78, 7.),
-                        skeleton(width as f32, 14, 7.),
-                        space().width(Fill),
-                        skeleton(36, 12, 6.),
-                        skeleton(64, 32, 16.),
-                        skeleton(76, 32, 16.)
-                    ]
-                    .align_y(Center)
-                    .spacing(12),
-                );
-            }
-            page = page.push(container(rows).padding(20).style(move |_| {
-                container::Style::default()
-                    .background(p.card)
-                    .border(iced::border::rounded(24))
-            }));
-        } else if s.loading {
-            page = page.push(skeleton(Fill, 4, 2.));
-        }
-        if let Some(w) = s.archive.get(s.current) {
-            page = page.push(
-                row![
-                    text(format!(
-                        "TorrentFreak   ·   {}",
-                        w.date.format("%B %-d, %Y")
-                    ))
-                    .size(15)
-                    .color(p.muted),
-                ]
-                .spacing(8)
-                .align_y(Center),
-            );
-            let mut items = column![].spacing(12);
-            let filter = s.filter.trim().to_lowercase();
-            for (i, m) in w.entries.iter().enumerate() {
-                if !m.title.to_lowercase().contains(&filter) {
-                    continue;
-                }
-                items = items.push(
-                    row![
-                        text(format!("{:02}", m.rank)).width(30),
-                        if let Some(handle) = m
-                            .imdb
-                            .and_then(|id| s.posters.get(&id))
-                            .filter(|_| !self.library.hide_art)
-                        {
-                            Element::from(
-                                iced::widget::image(handle.clone())
-                                    .width(52)
-                                    .height(78)
-                                    .content_fit(iced::ContentFit::Cover)
-                                    .border_radius(7),
-                            )
-                        } else {
-                            skeleton(52, 78, 7.)
-                        },
-                        text(&m.previous).width(46).size(13).color(p.muted),
-                        text(&m.title).width(Fill).size(15),
-                        text(&m.rating).width(36).size(14),
-                        action("IMDb", Movie(i, false), m.imdb.is_some()),
-                        action("Trailer", Movie(i, true), m.trailer.is_some())
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                )
-            }
-            page = page.push(container(items).padding(20).style(move |_| {
-                iced::widget::container::Style::default()
-                    .background(p.card)
-                    .border(iced::border::rounded(24))
-            }));
-        }
-        scrollable(container(page).center_x(Fill).padding(26))
-            .height(Fill)
-            .into()
+}
+impl Charts {
+    pub(crate) fn latest(&self) -> Option<&Week> {
+        self.archive.get(self.current)
+    }
+    pub(crate) fn poster(&self, id: u64) -> Option<iced::widget::image::Handle> {
+        self.posters.get(&id).cloned()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movie_grid_preserves_ranking_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().into()));
+        app.window = iced::Size::new(1140., 790.);
+        app.page = Page::Discover;
+        app.charts.visible = true;
+        app.charts.archive.push(Week {
+            date: app.today,
+            entries: (1..=10)
+                .map(|rank| Movie {
+                    rank,
+                    title: format!("Film {rank}"),
+                    imdb: Some(123),
+                    trailer: Some("sample".into()),
+                    previous: "(2)".into(),
+                    rating: "7.5".into(),
+                })
+                .collect(),
+        });
+        crate::ui_tests::snapshot(&app, "movies-grid");
+        app.charts.filter = "m 8".into();
+        let mut sim = iced_test::Simulator::with_size(Default::default(), app.window, app.view());
+        sim.find("8").unwrap();
+        sim.click("Film 8").unwrap();
+        assert!(
+            sim.into_messages()
+                .any(|m| matches!(m, Msg::Chart(Event::Movie(7, false))))
+        );
+    }
     #[test]
     fn parser_only_links_supported_identifiers() {
         let mut page = String::from("<h2>Week ending on May 04 are:</h2><table class='css hover'>");
