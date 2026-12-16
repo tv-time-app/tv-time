@@ -13,7 +13,7 @@ pub enum Scope {
 
 pub struct Finder {
     pub show: Option<u64>,
-    pub movie: Option<String>,
+    pub title: Option<String>,
     pub scope: Scope,
     pub engine: Option<Engine>,
     pub selected: Option<usize>,
@@ -22,14 +22,14 @@ pub struct Finder {
 }
 
 impl Services {
-    pub(crate) fn movie_finder(&mut self, title: String) {
+    pub(crate) fn title_finder(&mut self, title: String) {
         self.close_finder();
         self.reset_search();
         self.target = None;
         let previous_term = std::mem::replace(&mut self.term, title.clone());
         self.finder = Some(Finder {
             show: None,
-            movie: Some(title),
+            title: Some(title),
             scope: Scope::Show,
             engine: None,
             selected: None,
@@ -97,7 +97,7 @@ impl Services {
         self.target = target;
         self.finder = Some(Finder {
             show: Some(show),
-            movie: None,
+            title: None,
             scope,
             engine,
             selected: None,

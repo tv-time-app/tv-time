@@ -874,7 +874,7 @@ fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
                 .visible_bounds()
                 .unwrap();
             assert!((tabs.center_x() - width / 2.).abs() < 1.);
-            assert!(settings.x > tabs.x + tabs.width);
+            assert!(settings.x + settings.width < tabs.x);
             assert!(settings.x + settings.width <= width);
         }
     }
@@ -895,4 +895,76 @@ fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
     );
     click_icon(&mut app, "clear-search");
     assert_eq!(app.filtered_days::<1>(app.today)[0].len(), 5);
+}
+
+#[test]
+fn show_hover_actions_use_the_right_series() {
+    let (_dir, mut app) = fixture();
+    app.window = Size::new(1200., 800.);
+    app.page = Page::Library;
+    if let Some(dir) = std::env::var_os("TV_TIME_SCREENSHOTS") {
+        let mut sim = render(&app);
+        let pos = sim
+            .find(iced::widget::Id::new("show-watch-4"))
+            .unwrap()
+            .visible_bounds()
+            .unwrap()
+            .center();
+        sim.point_at(pos);
+        let path = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(
+            sim.snapshot(&view::theme(&app))
+                .unwrap()
+                .matches_image(path.join("library-hover"))
+                .unwrap()
+        );
+    }
+    click_icon(&mut app, "show-watch-4");
+    assert_eq!(app.selection, Some(4));
+    assert!(app.confirm_watch);
+    let _ = app.update(Msg::ClosePanel);
+    click_icon(&mut app, "show-search-4");
+    assert_eq!(app.services.finder.as_ref().unwrap().show, Some(4));
+    click_icon(&mut app, "finder-close");
+    app.page = Page::Discover;
+    app.results =
+        Some(serde_json::from_value(serde_json::json!([{"id":75,"name":"Harbor"}])).unwrap());
+    click_icon(&mut app, "show-search-75");
+    assert_eq!(app.services.term, "Harbor Complete");
+    assert!(app.library.show(75).is_none());
+    click_icon(&mut app, "finder-close");
+    click_icon(&mut app, "show-watch-75");
+    assert!(app.pending);
+    let _ = app.update(Msg::WatchLoaded(
+        app.request,
+        Ok(Show {
+            id: 75,
+            name: "Harbor".into(),
+            episodes: vec![],
+        }),
+    ));
+    assert!(app.confirm_watch && app.selection == Some(75));
+}
+
+#[test]
+fn chart_switch_keeps_toolbar_in_place() {
+    let (_dir, mut app) = fixture();
+    app.page = Page::Discover;
+    app.services.client_id = "test".into();
+    let pos = |a: &App| {
+        render(a)
+            .find(iced::widget::Id::new("chart"))
+            .unwrap()
+            .visible_bounds()
+            .unwrap()
+    };
+    let before = pos(&app);
+    render(&app).find("Shows").unwrap();
+    click_icon(&mut app, "chart");
+    render(&app).find("Movies").unwrap();
+    assert_eq!(pos(&app), before);
+    click_icon(&mut app, "chart");
+    assert!(!app.charts.visible);
+    render(&app).find("Shows").unwrap();
 }

@@ -164,6 +164,7 @@ impl App {
         ])
     }
     pub fn start_trending(&mut self) -> Task<Msg> {
+        self.charts.visible = false;
         self.query.clear();
         self.start_feed(!self.services.client_id.trim().is_empty())
     }

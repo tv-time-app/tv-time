@@ -4,7 +4,7 @@
 
 ## Navigation
 
-On macOS, draw behind the transparent title bar and keep the system window buttons. Keep calendar and gallery search on the right, Calendar, Library and Discover centered, and page actions plus Settings on the right. Use a flat 48-point bar. Only the active tab has a filled capsule. Keep Settings as a text button. Omit a second gallery heading. Use the full window width even when the inspector is visible. Leave open space for dragging. The main window has no permanent sidebar. On other desktops, keep the operating system frame.
+On macOS, draw behind the transparent title bar and keep the system window buttons. Keep calendar and gallery search on the right, Calendar, Library and Discover centered, and page actions on the right. Use a flat 48-point bar. Only the active tab has a filled capsule. Place the Settings gear beside the native window controls. Omit a second gallery heading. Use the full window width even when the inspector is visible. Leave open space for dragging. The main window has no permanent sidebar. On other desktops, keep the operating system frame.
 
 Use a single centered Settings dialog with a section list on the left and one scrollable pane on the right. Opening preferences preserves the current tab, date and inspector. Escape, Close and a click outside dismiss the dialog. Use Command-comma or Ctrl-comma to open it. Trakt and backups live under Sync & backups.
 

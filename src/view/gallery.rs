@@ -136,7 +136,7 @@ impl App {
                             .cloned()
                             .or_else(|| saved.and_then(|id| self.cached_cover(id)))
                     };
-                    grid = grid.push(tile(
+                    let base = tile(
                         cover_width,
                         hit.id,
                         &hit.name,
@@ -144,6 +144,22 @@ impl App {
                         !self.library.hide_art && self.loading_posters.contains(&hit.id),
                         caption,
                         message,
+                    );
+                    let watched = saved
+                        .and_then(|id| self.library.show(id))
+                        .is_some_and(|show| {
+                            let (w, n) = self.aired_progress(show, Utc::now());
+                            n > 0 && w == n
+                        });
+                    grid = grid.push(hover(
+                        base,
+                        self.series_actions(
+                            hit.id,
+                            &hit.name,
+                            saved,
+                            cover_width * COVER_RATIO,
+                            watched,
+                        ),
                     ));
                 }
             }
@@ -162,7 +178,7 @@ impl App {
                     lang.watched(watched, total)
                 };
                 if self.display.list {
-                    grid = grid.push(
+                    grid = grid.push(hover(
                         button(
                             row![
                                 text(&show.name).font(SEMIBOLD).size(15).width(Fill),
@@ -179,10 +195,17 @@ impl App {
                             border: iced::border::rounded(16),
                             ..paint(t, CARD, s)
                         }),
-                    );
+                        self.series_actions(
+                            show.id,
+                            &show.name,
+                            Some(show.id),
+                            48.,
+                            total > 0 && watched == total,
+                        ),
+                    ));
                     continue;
                 }
-                grid = grid.push(tile(
+                let base = tile(
                     cover_width,
                     show.id,
                     &show.name,
@@ -190,6 +213,16 @@ impl App {
                     false,
                     caption,
                     Some(Msg::Select(show.id)),
+                );
+                grid = grid.push(hover(
+                    base,
+                    self.series_actions(
+                        show.id,
+                        &show.name,
+                        Some(show.id),
+                        cover_width * COVER_RATIO,
+                        total > 0 && watched == total,
+                    ),
                 ));
             }
         }
@@ -378,7 +411,7 @@ fn tile<'a>(
             container(text(name).size(14))
                 .padding(10)
                 .style(|t| bg(Colors::of(t).card).border(iced::border::rounded(14))),
-            tooltip::Position::Top,
+            tooltip::Position::Bottom,
         )
         .gap(6)
         .into()
@@ -404,6 +437,126 @@ fn gallery_geometry(width: f32, lang: Language, list: bool) -> (f32, f32, f32) {
 }
 
 impl App {
+    fn poster_actions<'a>(
+        &self,
+        kind: &str,
+        index: u64,
+        height: f32,
+        saved: bool,
+        watched: bool,
+        events: [Option<Msg>; 3],
+    ) -> Ui<'a> {
+        let [add, watch, search] = events;
+        let control = |key: &str, label: &str, path: &str, active: bool, event: Option<Msg>| {
+            let glyph = icon(path)
+                .width(18)
+                .height(18)
+                .style(move |_, _| svg::Style {
+                    color: Some(if active { Color::BLACK } else { Color::WHITE }),
+                });
+            let btn = button(
+                container(glyph)
+                    .center(34)
+                    .id(format!("{kind}-{key}-{index}")),
+            )
+            .padding(0)
+            .on_press_maybe(event)
+            .style(move |_, status| {
+                button::Style {
+                    border: iced::border::rounded(18),
+                    ..Default::default()
+                }
+                .with_background(if active {
+                    Color::WHITE
+                } else {
+                    Color::WHITE.scale_alpha(if status == button::Status::Hovered {
+                        0.24
+                    } else {
+                        0.
+                    })
+                })
+            });
+            self.hint(btn, label.into())
+        };
+
+        let film = kind == "movie";
+        let mut actions = row![].spacing(3);
+        if !film {
+            actions = actions.push(control(
+                "add",
+                if saved {
+                    "Open in library"
+                } else {
+                    "Add to library"
+                },
+                if saved {
+                    "M6 3H18V21L12 17L6 21Z"
+                } else {
+                    "M12 5V19M5 12H19"
+                },
+                saved,
+                add,
+            ));
+        }
+        let actions = actions
+            .push(control(
+                "watch",
+                if film && watched {
+                    "Mark unwatched"
+                } else if !film && !saved {
+                    "Add and mark aired episodes watched"
+                } else if watched {
+                    "Caught up · View episodes"
+                } else {
+                    "Mark watched"
+                },
+                "M4 12L9 17L20 6",
+                watched,
+                watch,
+            ))
+            .push(control(
+                "search",
+                "Search torrents",
+                "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
+                false,
+                search,
+            ));
+        let overlay = container(
+            container(actions)
+                .padding(4)
+                .style(|_| bg(Color::BLACK.scale_alpha(0.87)).border(iced::border::rounded(23))),
+        )
+        .center_x(Fill)
+        .center_y(height);
+        overlay.into()
+    }
+    fn series_actions<'a>(
+        &self,
+        id: u64,
+        name: &str,
+        saved: Option<u64>,
+        height: f32,
+        watched: bool,
+    ) -> Ui<'a> {
+        let add = saved
+            .map(Msg::Select)
+            .or_else(|| (!self.pending).then(|| Msg::Load(id, name.to_owned())));
+        let watch = saved
+            .map(Msg::WatchShow)
+            .or_else(|| (!self.pending).then(|| Msg::AddAndWatch(id, name.to_owned())));
+        let search = saved.map_or_else(
+            || Msg::FindSeries(name.to_owned()),
+            |sid| msg(Service::Find(sid, integrations::Scope::Show)),
+        );
+        self.poster_actions(
+            "show",
+            id,
+            height,
+            saved.is_some(),
+            watched,
+            [add, watch, Some(search)],
+        )
+    }
     fn movie_grid(&self, size: Size) -> Ui<'_> {
         let charts = &self.charts;
         let (inset, columns, width) = gallery_geometry(size.width, self.display.language, false);
@@ -459,7 +612,7 @@ impl App {
                         .border(iced::border::rounded(COVER_RADIUS))
                 });
                 let mut card = stack![base];
-                if !charts.saved_view {
+                {
                     card = card.push(number);
                 }
 
@@ -493,87 +646,29 @@ impl App {
                             .padding(9),
                     );
                 }
-                let saved = charts.is_saved(movie);
+                let saved = false;
                 let watched = charts.is_watched(movie);
-                let control = |key: &str, label: &str, path: &str, active: bool, event| {
-                    let glyph = icon(path)
-                        .width(18)
-                        .height(18)
-                        .style(move |_, _| svg::Style {
-                            color: Some(if active { Color::BLACK } else { Color::WHITE }),
-                        });
-                    let btn = button(
-                        container(glyph)
-                            .center(34)
-                            .id(format!("movie-{key}-{index}")),
-                    )
-                    .padding(0)
-                    .on_press(Msg::Chart(event))
-                    .style(move |_, status| {
-                        button::Style {
-                            border: iced::border::rounded(18),
-                            ..Default::default()
-                        }
-                        .with_background(if active {
-                            Color::WHITE
-                        } else {
-                            Color::WHITE.scale_alpha(if status == button::Status::Hovered {
-                                0.24
-                            } else {
-                                0.
-                            })
-                        })
-                    });
-                    self.hint(btn, label.into())
-                };
-                let actions = row![
-                    control(
-                        "add",
-                        if saved {
-                            "Remove from saved movies"
-                        } else {
-                            "Add to saved movies"
-                        },
-                        if saved {
-                            "M5 12H19"
-                        } else {
-                            "M12 5V19M5 12H19"
-                        },
+                grid = grid.push(hover(
+                    card,
+                    self.poster_actions(
+                        "movie",
+                        index as u64,
+                        width * COVER_RATIO,
                         saved,
-                        charts::Event::Save(index)
-                    ),
-                    control(
-                        "watch",
-                        if watched {
-                            "Mark unwatched"
-                        } else {
-                            "Mark watched"
-                        },
-                        "M4 12L9 17L20 6",
                         watched,
-                        charts::Event::Watch(index)
+                        [
+                            None,
+                            Some(Msg::Chart(charts::Event::Watch(index))),
+                            Some(Msg::Chart(charts::Event::Search(index))),
+                        ],
                     ),
-                    control(
-                        "search",
-                        "Search torrents",
-                        "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
-                        false,
-                        charts::Event::Search(index)
-                    )
-                ]
-                .spacing(3);
-                let overlay = container(container(actions).padding(4).style(|_| {
-                    bg(Color::BLACK.scale_alpha(0.87)).border(iced::border::rounded(23))
-                }))
-                .center_x(Fill)
-                .center_y(width * COVER_RATIO);
-                grid = grid.push(hover(card, overlay));
+                ));
             }
             if count == 0 {
                 body = body.push(note("No matching movies."));
             }
             body = body.push(grid);
-            if !charts.saved_view {
+            {
                 body = body.push(
                     note(format!(
                         "TorrentFreak   ·   {}",

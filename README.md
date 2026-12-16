@@ -22,7 +22,9 @@ Import previews legacy DuckieTV JSON with TVDB or Trakt identifiers. A Trakt-bas
 
 Automatic copies are off by default. Daily, weekly and monthly schedules write the first available snapshot of each local calendar period while the app is running. These copies remain under `Recovery/Scheduled` until removed.
 
-Hover over a movie poster to save it, toggle watched or search all torrent sources for its title. Use the bookmark in the chart toolbar to switch between rankings and saved movies. Movie marks and saved movies stay in the local profile in `movies.json`, separate from TV backups and Trakt.
+Hover over a show to add it or open its existing card, mark aired episodes watched with confirmation, or search for torrents. A watch request adds an unsaved show first. Searching alone leaves the library unchanged. The Settings gear sits beside the window controls.
+
+Use the chart icon in Discover to switch between Shows and Movies. Hover over a movie poster to toggle watched or search all torrent sources for its title. Movie marks stay in the local profile in `movies.json`, separate from TV backups and Trakt.
 
 ## Show card
 

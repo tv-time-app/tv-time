@@ -28,7 +28,7 @@ impl App {
         let p = self.colors();
         let dismiss = msg(Service::CloseFinder);
         let series = finder.show.and_then(|id| self.library.show(id));
-        let Some(name) = finder.movie.as_ref().or_else(|| series.map(|s| &s.name)) else {
+        let Some(name) = finder.title.as_ref().or_else(|| series.map(|s| &s.name)) else {
             return ghost(lang.label("Close"), dismiss).into();
         };
         let header = row![
@@ -250,7 +250,7 @@ impl App {
                 .is_some_and(|hit| hit.torrent.is_empty() && hit.origin.is_some())
             {
                 "Saving may look up the magnet hash via iTorrents."
-            } else if finder.movie.is_none() && s.target.is_none() {
+            } else if finder.title.is_none() && s.target.is_none() {
                 "Check the listing for all episodes before adding a pack."
             } else if !s.connected {
                 "Connect a client in More options or save a file."

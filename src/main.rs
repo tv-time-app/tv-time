@@ -160,6 +160,10 @@ enum Msg {
     Load(u64, String),
     Loaded(u64, Result<Show, String>),
     Select(u64),
+    WatchShow(u64),
+    AddAndWatch(u64, String),
+    WatchLoaded(u64, Result<Show, String>),
+    FindSeries(String),
     Confirm(bool),
     Remove(u64),
     Toggle(u64, u64, Toggle),
@@ -964,6 +968,29 @@ impl App {
                     }
                     Err(e) => self.error = Some(e),
                 }
+            }
+            Msg::FindSeries(title) => {
+                self.services.title_finder(title.clone());
+                self.services.term = format!("{title} Complete");
+                return Task::batch([self.run_finder_search(), operation::focus("finder-input")]);
+            }
+            Msg::WatchShow(id) => {
+                let job = self.update(Msg::Select(id));
+                self.confirm_watch = true;
+                return job;
+            }
+            Msg::AddAndWatch(id, name) => {
+                return self.update(Msg::Load(id, name)).map(|m| match m {
+                    Msg::Loaded(token, result) => Msg::WatchLoaded(token, result),
+                    other => other,
+                });
+            }
+            Msg::WatchLoaded(token, result) if token == self.request => {
+                let loaded = result.as_ref().ok().map(|s| s.id);
+                let task = self.update(Msg::Loaded(token, result));
+                self.confirm_watch =
+                    loaded.is_some() && self.selection == loaded && self.error.is_none();
+                return task;
             }
             Msg::Select(id) => {
                 self.cancel();

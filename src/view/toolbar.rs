@@ -7,12 +7,6 @@ const LENS: &str = "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21";
 const PREV: &str = "M15 5L8 12L15 19";
 const FUNNEL: &str = "M3 5H21L14 13V19L10 21V13Z";
 
-fn split<'a>() -> Ui<'a> {
-    container(space().width(1).height(15))
-        .style(|t| bg(Colors::of(t).line))
-        .into()
-}
-
 impl App {
     pub(super) fn top_icon<'a>(
         &self,
@@ -205,7 +199,7 @@ impl App {
                     Msg::Go(Page::Library),
                 ))
             }
-            Page::Library | Page::Discover if !self.charts.visible => {
+            Page::Library | Page::Discover => {
                 if self.page == Page::Library {
                     let current = self.watch_filter;
                     let icon = match current {
@@ -228,7 +222,7 @@ impl App {
                     ));
                 } else {
                     if !self.services.client_id.trim().is_empty() {
-                        let (label, go) = if self.metadata.trending {
+                        let (label, go) = if self.metadata.trending && !self.charts.visible {
                             (
                                 if self.browse.genre.is_some() {
                                     "Browse"
@@ -244,27 +238,35 @@ impl App {
                             "trending",
                             lang.label(label),
                             "M3 17L10 10L14 14L21 6M15 6H21V12",
-                            self.metadata.trending,
+                            self.metadata.trending && !self.charts.visible,
                             go,
                         ));
                     }
                     tools = tools.push(tool(
                         "chart",
-                        lang.label("Weekly movie chart"),
+                        if self.charts.visible {
+                            "Shows"
+                        } else {
+                            lang.label("Weekly movie chart")
+                        },
                         "M4 20V13H7V20ZM11 20V4H14V20ZM18 20V9H21V20Z",
-                        false,
-                        Msg::Chart(charts::Event::Open),
+                        self.charts.visible,
+                        Msg::Chart(if self.charts.visible {
+                            charts::Event::Back
+                        } else {
+                            charts::Event::Open
+                        }),
                     ));
                 }
-                tools = tools.push(tool(
+                tools = tools.push(self.top_icon(
                     "genre-button",
                     self.current_genre().unwrap_or(lang.label("Genre")),
                     FUNNEL,
-                    self.browse.menu || self.current_genre().is_some(),
-                    Msg::GenreMenu(true),
+                    !self.charts.visible && (self.browse.menu || self.current_genre().is_some()),
+                    (!self.charts.visible).then_some(Msg::GenreMenu(true)),
                 ));
             }
-            Page::Discover | Page::Library => {}
+
             Page::Transfers => {
                 let s = &self.services;
                 tools = tools.push(tool(
@@ -313,53 +315,7 @@ impl App {
                 ))
             }
         }
-        if !self.charts.visible && (self.page != Page::Schedule || self.backlog) {
-            tools = tools.push(split());
-        }
-        let settings = button(
-            container(
-                text(lang.label("Settings"))
-                    .font(SEMIBOLD)
-                    .size(if self.window.width < 980. { 12 } else { 14 })
-                    .wrapping(text::Wrapping::None),
-            )
-            .center_y(32)
-            .id("settings"),
-        )
-        .padding([0, 7])
-        .style(|t, state| {
-            let mut style = paint(t, CLEAR, state);
-            if state == button::Status::Active {
-                style.text_color = Colors::of(t).muted;
-            }
-            style
-        })
-        .on_press(Msg::Setting(Section::Home));
-        if self.charts.visible {
-            tools = tools.push(tool(
-                "saved-movies",
-                if self.charts.saved_view {
-                    "Weekly movie chart"
-                } else {
-                    "Saved movies"
-                },
-                "M6 3H18V21L12 16L6 21Z",
-                self.charts.saved_view,
-                Msg::Chart(charts::Event::ToggleSaved),
-            ));
-            if self.window.width >= 1180. {
-                tools = tools.push(
-                    text(if self.charts.saved_view {
-                        "Saved movies"
-                    } else {
-                        lang.label("Weekly movie chart")
-                    })
-                    .size(14)
-                    .font(SEMIBOLD),
-                );
-            }
-        }
-        tools.push(settings).into()
+        tools.into()
     }
     pub(super) fn toolbar(&self) -> Ui<'_> {
         let lang = self.display.language;
@@ -426,9 +382,7 @@ impl App {
                     .spacing(8)
                     .align_y(Center),
             )
-            .max_width(if self.charts.visible {
-                510
-            } else if self.page == Page::Schedule {
+            .max_width(if self.page == Page::Schedule {
                 328
             } else {
                 420
@@ -439,11 +393,11 @@ impl App {
             self.top_actions()
         };
         let bar = row![
-            container(if search_right {
-                space().into()
+            container(row![self.top_icon("settings",lang.label("Settings"),"M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12",self.settings.is_some(),Some(Msg::Setting(Section::Home))), if self.page==Page::Discover {Ui::from(text(if self.charts.visible {"Movies"}else{"Shows"}).font(SEMIBOLD).size(15))} else if search_right {
+                Ui::from(space())
             } else {
                 self.top_search()
-            })
+            }].spacing(8).align_y(Center))
             .width(Fill)
             .padding(iced::Padding::default().left(inset).right(10)),
             container(tabs).id("tabs"),
