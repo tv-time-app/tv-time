@@ -24,7 +24,7 @@ Automatic copies are off by default. Daily, weekly and monthly schedules write t
 
 Hover over a show to add it or open its existing card, mark aired episodes watched with confirmation, or search for torrents. A watch request adds an unsaved show first. Searching alone leaves the library unchanged. The Settings gear sits beside the window controls.
 
-Use the chart icon in Discover to switch between Shows and Movies. Hover over a movie poster to toggle watched or search all torrent sources for its title. Movie marks stay in the local profile in `movies.json`, separate from TV backups and Trakt.
+Use the filter menu in Discover to switch between Shows and Movies. Hover over a movie poster to toggle watched or search all torrent sources for its title. Movie marks stay in the local profile in `movies.json`, separate from TV backups and Trakt.
 
 ## Show card
 

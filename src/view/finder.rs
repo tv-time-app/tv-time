@@ -29,29 +29,9 @@ impl App {
         let p = self.colors();
         let dismiss = msg(Service::CloseFinder);
         let series = finder.show.and_then(|id| self.library.show(id));
-        let Some(name) = finder.title.as_ref().or_else(|| series.map(|s| &s.name)) else {
+        let Some(_) = finder.title.as_ref().or_else(|| series.map(|s| &s.name)) else {
             return ghost(lang.label("Close"), dismiss).into();
         };
-        let header = row![
-            text(single_line(
-                &format!("Torrent search  ·  {name}"),
-                500.,
-                20.,
-                SEMIBOLD
-            ))
-            .font(SEMIBOLD)
-            .size(20)
-            .width(Fill),
-            ghost("More options", msg(Service::AdvancedFinder)).padding([6, 10]),
-            self.inspector_icon(
-                "finder-close",
-                lang.label("Close"),
-                "M6 6L18 18M18 6L6 18",
-                dismiss
-            )
-        ]
-        .align_y(Center)
-        .spacing(8);
         let options = if let Some(show) = series {
             let id = show.id;
             let season = match finder.scope {
@@ -106,35 +86,53 @@ impl App {
         } else {
             row![]
         };
-        let chip = |label: &str, selected: bool, event: Option<Service>| {
-            button(text(label.to_owned()).size(12).font(SEMIBOLD))
-                .padding([6, 9])
-                .on_press_maybe(event.map(msg))
-                .style(move |t, state| paint(t, if selected { FIRE } else { CLEAR }, state))
-        };
-        let mut sources = row![].spacing(3);
-        for engine in std::iter::once(None).chain(Engine::ALL.into_iter().map(Some)) {
-            let retired = engine == Some(Engine::KATws);
-            let label = if retired {
-                "KATws · retired".into()
-            } else {
-                Provider(engine).to_string()
-            };
-            sources = sources.push(chip(
-                &label,
-                finder.engine == engine,
-                (!retired).then_some(Service::FindWith(engine)),
-            ));
-        }
-        let mut quality = row![].spacing(2);
-        for tag in ["All", "HDTV", "WEB", "720p", "1080p", "2160p", "x265"] {
-            quality = quality.push(chip(
-                tag,
-                tag == finder.quality,
-                Some(Service::Quality(tag)),
-            ));
-        }
-
+        let providers = std::iter::once(Provider(None))
+            .chain(
+                Engine::ALL
+                    .into_iter()
+                    .filter(|e| *e != Engine::KATws)
+                    .map(|e| Provider(Some(e))),
+            )
+            .collect::<Vec<_>>();
+        let options = options
+            .spacing(8)
+            .align_y(Center)
+            .push(
+                pick_list(providers, Some(Provider(finder.engine)), |v| {
+                    msg(Service::FindWith(v.0))
+                })
+                .padding([8, 12])
+                .text_size(13)
+                .style(|t, _| menu_style(t)),
+            )
+            .push(
+                pick_list(
+                    [
+                        "All qualities",
+                        "HDTV",
+                        "WEB",
+                        "720p",
+                        "1080p",
+                        "2160p",
+                        "x265",
+                    ],
+                    Some(if finder.quality == "All" {
+                        "All qualities"
+                    } else {
+                        finder.quality
+                    }),
+                    |tag| {
+                        msg(Service::Quality(if tag == "All qualities" {
+                            "All"
+                        } else {
+                            tag
+                        }))
+                    },
+                )
+                .padding([8, 12])
+                .text_size(13)
+                .style(|t, _| menu_style(t)),
+            );
         let can_search =
             s.can_search() && !s.searching && !s.job_pending && !s.term.trim().is_empty();
         let search = row![
@@ -151,7 +149,8 @@ impl App {
                 false,
                 can_search.then(|| msg(Service::Search))
             ),
-            quality
+self.inspector_icon("finder-options","More options","M3 7H8M12 7H21M3 17H12M16 17H21M8 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M12 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",msg(Service::AdvancedFinder)),
+self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",dismiss)
         ]
         .align_y(Center)
         .spacing(10);
@@ -188,6 +187,7 @@ impl App {
                 order
             }
         });
+        let action_width = if s.connected { 72. } else { 36. };
         for (index, hit) in hits {
             let size = match hit.bytes {
                 0 => "Unknown size".to_string(),
@@ -222,30 +222,54 @@ impl App {
             ]
             .spacing(10)
             .align_y(Center);
-            body = body.push(
-                button(container(line).id(format!("listing-{index}")))
-                    .width(Fill)
-                    .padding(11)
-                    .on_press_maybe(
-                        (!s.searching).then(|| msg(Service::ChooseListing(s.search_epoch, index))),
-                    )
-                    .style(move |_, state| {
-                        button::Style {
-                            text_color: p.ink,
-                            border: iced::border::rounded(10),
-                            ..Default::default()
-                        }
-                        .with_background(p.ink.scale_alpha(if active {
-                            0.11
-                        } else if state == button::Status::Hovered {
-                            0.055
-                        } else {
-                            0.
-                        }))
-                    }),
-            );
+            let listing = button(container(line).id(format!("listing-{index}")))
+                .width(Fill)
+                .padding(11)
+                .on_press_maybe(
+                    (!s.searching).then(|| msg(Service::ChooseListing(s.search_epoch, index))),
+                )
+                .style(move |_, state| {
+                    button::Style {
+                        text_color: p.ink,
+                        border: iced::border::rounded(10),
+                        ..Default::default()
+                    }
+                    .with_background(p.ink.scale_alpha(if active {
+                        0.11
+                    } else if state == button::Status::Hovered {
+                        0.055
+                    } else {
+                        0.
+                    }))
+                });
+            let mut entry = row![listing].align_y(Center).spacing(4);
+            if active && s.share_hash.is_none() {
+                let pick = |kind| {
+                    (!s.searching && !s.job_pending)
+                        .then(|| msg(Service::SelectResult(s.search_epoch, index, kind)))
+                };
+                entry = entry.push(self.top_icon(
+                    "finder-save",
+                    "Save .torrent",
+                    "M12 3V15M7 10L12 15L17 10M4 15V21H20V15",
+                    false,
+                    pick(Selection::Save),
+                ));
+                if s.connected {
+                    entry = entry.push(self.top_icon(
+                        "finder-add",
+                        "Add to client",
+                        "M12 5V19M5 12H19",
+                        false,
+                        pick(Selection::Add),
+                    ));
+                }
+            } else {
+                entry = entry.push(space().width(action_width - 4.));
+            }
+            body = body.push(entry);
         }
-        let mut sheet = column![header, search, options, sources.wrap()].spacing(8);
+        let mut sheet = column![search, options.wrap()].spacing(8);
         if !s.search_note.is_empty() {
             let mut status = row![note(&s.search_note).size(13).width(Fill)].align_y(Center);
             if s.browser_search().is_some() {
@@ -276,7 +300,7 @@ impl App {
                     sort("Leech", OrderBy::Leeches).width(65)
                 ]
                 .spacing(10)
-                .padding([0, 16]),
+                .padding(iced::Padding::default().left(16).right(16. + action_width)),
             );
         }
         sheet = sheet.push(
@@ -302,38 +326,6 @@ impl App {
                 .spacing(8)
                 .align_y(Center),
             );
-        } else {
-            let selected = finder
-                .selected
-                .filter(|i| *i < s.results.len() && !s.searching && !s.job_pending);
-            let pick = |kind| selected.map(|i| msg(Service::SelectResult(s.search_epoch, i, kind)));
-            let caption = if finder
-                .selected
-                .and_then(|i| s.results.get(i))
-                .is_some_and(|hit| hit.torrent.is_empty() && hit.origin.is_some())
-            {
-                "Saving may look up the magnet hash via iTorrents."
-            } else if finder.title.is_none() && s.target.is_none() {
-                "Check the listing for all episodes before adding a pack."
-            } else if !s.connected {
-                "Connect a client in More options or save a file."
-            } else {
-                "Choose a listing to continue."
-            };
-            let mut footer = row![
-                note(caption).size(12).width(Fill),
-                action(
-                    "Save .torrent",
-                    pick(Selection::Save),
-                    if s.connected { CONTROL } else { FIRE }
-                )
-            ]
-            .spacing(10)
-            .align_y(Center);
-            if s.connected {
-                footer = footer.push(action("Add to client", pick(Selection::Add), FIRE));
-            }
-            sheet = sheet.push(footer);
         }
         container(sheet)
             .padding(22)

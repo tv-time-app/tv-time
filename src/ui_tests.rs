@@ -848,9 +848,9 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
     app.display.appearance = Appearance::Dark;
     snapshot(&app, "finder-compact");
     let mut sim = render(&app);
-    sim.click("Save .torrent").unwrap();
+    sim.click(Id::new("finder-save")).unwrap();
     assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(n,1,integrations::Selection::Save) if n==epoch))));
-    click(&mut app, "1080p");
+    let _ = app.update(Msg::Service(Box::new(Event::Quality("1080p"))));
     assert!(app.services.search_term().ends_with("1080p"));
     assert!(app.services.results.is_empty());
     click_icon(&mut app, "finder-close");
@@ -964,17 +964,23 @@ fn chart_switch_keeps_toolbar_in_place() {
     app.services.client_id = "test".into();
     let pos = |a: &App| {
         render(a)
-            .find(iced::widget::Id::new("chart"))
+            .find(iced::widget::Id::new("genre-button"))
             .unwrap()
             .visible_bounds()
             .unwrap()
     };
     let before = pos(&app);
-    render(&app).find("Shows").unwrap();
-    click_icon(&mut app, "chart");
-    render(&app).find("Movies").unwrap();
+    assert!(render(&app).find("Shows").is_err());
+    click_genre(&mut app);
+    click(&mut app, "Movies");
+    assert!(app.charts.visible && !app.browse.menu);
     assert_eq!(pos(&app), before);
-    click_icon(&mut app, "chart");
-    assert!(!app.charts.visible);
-    render(&app).find("Shows").unwrap();
+    click_genre(&mut app);
+    click(&mut app, "Shows");
+    assert!(!app.charts.visible && !app.browse.menu);
+    app.library.shows.clear();
+    click(&mut app, "Calendar");
+    assert!(render(&app).find("+  Add a show").is_err());
+    let _ = app.update(Msg::Pick(app.today));
+    assert!(render(&app).find("+  Add a show").is_err());
 }

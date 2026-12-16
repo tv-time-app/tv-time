@@ -18,7 +18,13 @@ impl App {
     ) -> Ui<'a> {
         let p = self.colors();
         let enabled = event.is_some();
-        let size = if id == "settings" { 20 } else { 17 };
+        // The gear spans 21.8 of 24 SVG units. Match the 14-point macOS buttons
+        // independently of app zoom while retaining the full 32-point target.
+        let size = if id == "settings" && cfg!(target_os = "macos") {
+            (14.0 * 24.0 / 21.8 / self.desktop_scale()).min(30.)
+        } else {
+            17.
+        };
         let glyph = icon(path)
             .width(size)
             .height(size)
@@ -190,7 +196,24 @@ impl App {
                 .align_y(Center)
                 .spacing(if self.window.width < 980. { 1 } else { 4 });
         match self.page {
-            Page::Schedule if !self.backlog => {}
+            Page::Schedule if !self.backlog => {
+                tools = tools.push(
+                    button(
+                        row![
+                            text(lang.month(self.start))
+                                .font(SEMIBOLD)
+                                .size(14)
+                                .wrapping(text::Wrapping::None),
+                            icon("M6 9L12 15L18 9").width(13).height(13)
+                        ]
+                        .align_y(Center)
+                        .spacing(5),
+                    )
+                    .padding([7, 8])
+                    .on_press(Msg::ChooseMonth)
+                    .style(|t, s| paint(t, CLEAR, s)),
+                );
+            }
             Page::Schedule => {
                 tools = tools.push(tool(
                     "back",
@@ -243,28 +266,13 @@ impl App {
                             go,
                         ));
                     }
-                    tools = tools.push(tool(
-                        "chart",
-                        if self.charts.visible {
-                            "Shows"
-                        } else {
-                            lang.label("Weekly movie chart")
-                        },
-                        "M4 20V13H7V20ZM11 20V4H14V20ZM18 20V9H21V20Z",
-                        self.charts.visible,
-                        Msg::Chart(if self.charts.visible {
-                            charts::Event::Back
-                        } else {
-                            charts::Event::Open
-                        }),
-                    ));
                 }
                 tools = tools.push(self.top_icon(
                     "genre-button",
                     self.current_genre().unwrap_or(lang.label("Genre")),
                     FUNNEL,
-                    !self.charts.visible && (self.browse.menu || self.current_genre().is_some()),
-                    (!self.charts.visible).then_some(Msg::GenreMenu(true)),
+                    self.charts.visible || self.browse.menu || self.current_genre().is_some(),
+                    Some(Msg::GenreMenu(true)),
                 ));
             }
 
@@ -376,44 +384,42 @@ impl App {
         } else {
             16.
         };
-        let search_right = matches!(self.page, Page::Schedule | Page::Library | Page::Discover);
-        let right: Ui = if search_right {
+        let right: Ui = if self.page == Page::Media
+            || self.page == Page::Transfers && !self.services.show_source
+        {
+            self.top_actions()
+        } else {
+            let reserved = match self.page {
+                Page::Schedule if !self.backlog => {
+                    measure(&lang.month(self.start), 14., SEMIBOLD).ceil() + 34.
+                }
+                _ => {
+                    let count = match self.page {
+                        Page::Schedule => 1,
+                        Page::Library => 2,
+                        Page::Discover => {
+                            1 + usize::from(!self.services.client_id.trim().is_empty())
+                        }
+                        Page::Transfers => 4,
+                        Page::Media => unreachable!(),
+                    };
+                    let gap = if compact { 1 } else { 4 };
+                    (count * 32 + (count - 1) * gap) as f32
+                }
+            };
             container(
-                row![self.top_search(), self.top_actions()]
+                row![self.top_actions(), self.top_search()]
                     .spacing(8)
                     .align_y(Center),
             )
-            .max_width(if self.page == Page::Schedule {
-                200
-            } else if self.page == Page::Library || self.services.client_id.trim().is_empty() {
-                276
-            } else {
-                312
-            })
+            .max_width(208. + reserved)
             .width(Fill)
             .into()
-        } else {
-            self.top_actions()
         };
         let gear=self.top_icon("settings",lang.label("Settings"),
         "M9.5 2H14.5L15 5L17 6L20 5L22 9L19.5 11V13L22 15L20 19L17 18L15 19L14.5 22H9.5L9 19L7 18L4 19L2 15L4.5 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
-        let context = if self.page == Page::Discover {
-            Ui::from(
-                text(if self.charts.visible {
-                    "Movies"
-                } else {
-                    "Shows"
-                })
-                .font(SEMIBOLD)
-                .size(15),
-            )
-        } else if search_right {
-            Ui::from(space())
-        } else {
-            self.top_search()
-        };
         let bar = row![
-            container(row![gear, context].spacing(8).align_y(Center))
+            container(gear)
                 .width(Fill)
                 .padding(iced::Padding::default().left(inset).right(10)),
             container(tabs).id("tabs"),

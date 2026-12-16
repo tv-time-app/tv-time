@@ -33,7 +33,7 @@ fn listings<'a>(entries: &[(&'a Show, &'a Episode)], group: bool) -> Vec<Listing
 }
 
 fn event_slots(height: f32, weeks: usize, error: bool) -> usize {
-    let cell = (height - 156. - if error { 56. } else { 0. }) / weeks as f32;
+    let cell = (height - 104. - if error { 56. } else { 0. }) / weeks as f32;
     ((cell - 35.) / 23.).clamp(1., 14.) as usize
 }
 fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
@@ -169,20 +169,6 @@ impl App {
         let cell_width = (wide - 6.) / 7. - 8.;
         let narrow = wide < 570.;
         let compact = self.window.height < 710. || narrow;
-        let label = lang.month(self.start);
-        let title_size = if compact { 23. } else { 30. };
-        let picker = button(
-            row![
-                title(&label).size(title_size),
-                icon("M6 9L12 15L18 9").width(14).height(14)
-            ]
-            .align_y(Center)
-            .spacing(7),
-        )
-        .padding([4, 5])
-        .on_press(Msg::ChooseMonth)
-        .style(|t, s| paint(t, CLEAR, s));
-        let bar = container(picker).center_y(if compact { 38 } else { 52 });
         let mut labels = row![].spacing(1);
         for i in 0..7 {
             let date = origin + Days::new(i);
@@ -196,7 +182,7 @@ impl App {
             .padding([7, 7]);
             labels = labels.push(day.align_x(iced::Alignment::End));
         }
-        let mut month = column![bar, labels].height(Fill).width(Fill);
+        let mut month = column![labels].height(Fill).width(Fill);
         // Keep only the weeks that contain a day of the selected month.
         let weeks = if (origin + Days::new(35)).month() == self.start.month() {
             6
@@ -308,18 +294,6 @@ impl App {
             month = month
                 .push(container(space().height(1).width(Fill)).style(move |_| bg(p.line)))
                 .push(week);
-        }
-        if self.library.shows.is_empty() && !narrow {
-            month = month.push(
-                row![action(
-                    lang.label("+  Add a show"),
-                    Some(Msg::Go(Page::Discover)),
-                    FIRE
-                ),]
-                .align_y(Center)
-                .spacing(6)
-                .height(44),
-            );
         }
         month
             .padding(

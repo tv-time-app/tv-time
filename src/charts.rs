@@ -170,6 +170,9 @@ async fn fetch(year: i32) -> Result<Vec<Week>, String> {
 impl App {
     pub fn chart_event(&mut self, e: Event) -> Task<Msg> {
         use Event::*;
+        if matches!(e, Open | Back) {
+            self.browse.menu = false;
+        }
         let load_posters = matches!(e, Open | Loaded(Ok(_)));
         let s = &mut self.charts;
         match e {

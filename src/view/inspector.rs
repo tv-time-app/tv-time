@@ -565,9 +565,7 @@ impl App {
                 ));
             }
             if days[0].is_empty() {
-                list = list
-                    .push(note(lang.label("No episodes scheduled.")))
-                    .push(ghost(lang.label("+  Add a show"), Msg::Go(Page::Discover)));
+                list = list.push(note(lang.label("No episodes scheduled.")));
             }
             for (index, (show, ep)) in days[0].iter().enumerate() {
                 if index > 0 {

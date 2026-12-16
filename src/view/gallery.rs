@@ -25,7 +25,37 @@ impl App {
         let chosen = self.current_genre();
         let mut items = column![].spacing(2);
         let options = self.genre_options();
-        let menu_height = (12. + (options.len() + 1) as f32 * 36.).min(height.clamp(100., 358.));
+        let mut menu = column![].spacing(6);
+        let tabs = self.page == Page::Discover;
+        let movies = tabs && self.charts.visible;
+        if tabs {
+            let mode = |label: &str, on: bool, event| {
+                action(
+                    label,
+                    Some(if on {
+                        Msg::GenreMenu(false)
+                    } else {
+                        Msg::Chart(event)
+                    }),
+                    if on { FIRE } else { CLEAR },
+                )
+                .padding([7, 4])
+                .width(Fill)
+            };
+            menu = menu.push(
+                row![
+                    mode("Shows", !movies, charts::Event::Back),
+                    mode("Movies", movies, charts::Event::Open)
+                ]
+                .spacing(4),
+            );
+        }
+        let menu_height = if movies {
+            46.
+        } else {
+            (12. + if tabs { 40. } else { 0. } + (options.len() + 1) as f32 * 36.)
+                .min(height.clamp(100., 358.))
+        };
         for value in std::iter::once(None).chain(options.into_iter().map(Some)) {
             let selected = value == chosen;
             let mut label = row![
@@ -58,7 +88,10 @@ impl App {
                     }),
             );
         }
-        container(scroll_area(items).height(Fill))
+        if !movies {
+            menu = menu.push(scroll_area(items).height(Fill));
+        }
+        container(menu)
             .padding(6)
             .width(208)
             .height(menu_height)

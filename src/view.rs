@@ -250,7 +250,7 @@ impl App {
                 ))
                 .push(
                     container(opaque(self.genre_menu(self.window.height - 74.)))
-                        .padding(iced::Padding::default().right(50).top(54))
+                        .padding(iced::Padding::default().right(220).top(48))
                         .align_right(Fill),
                 );
         }
