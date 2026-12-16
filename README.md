@@ -18,7 +18,7 @@ Open **Settings → Sync & backups**. Select Connect Trakt and enter the display
 
 Review sync compares watched episodes and collection records. Choose local application or explicitly send missing marks to Trakt. The default merge is additive. Review removals compares against a prior checkpoint. Inspect each removal before applying it. Removing a watched episode from Trakt can clear every recorded play. Full play counts and all Trakt lists are outside this preview.
 
-Import previews legacy DuckieTV JSON with TVDB or Trakt identifiers. A Trakt-based lookup needs a public client ID. Examine every skipped item and keep the original file. Legacy settings and credentials are not restored wholesale. A TV Time restore replaces the library after review. A recovery copy precedes application. Native exports omit live transfer links, passwords and account tokens.
+Import previews legacy JSON with TVDB or Trakt identifiers. A Trakt-based lookup needs a public client ID. Examine every skipped item and keep the original file. Legacy settings and credentials are not restored wholesale. A TV Time restore replaces the library after review. A recovery copy precedes application. Native exports omit live transfer links, passwords and account tokens.
 
 Automatic copies are off by default. Daily, weekly and monthly schedules write the first available snapshot of each local calendar period while the app is running. These copies remain under `Recovery/Scheduled` until removed.
 

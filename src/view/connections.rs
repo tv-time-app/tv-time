@@ -229,7 +229,7 @@ impl App {
                 } else {
                     iced::Shrink
                 }),
-            note("Import DuckieTV or TV Time history. Exports exclude credentials."),
+            note("Import TV Time or legacy backups. Exports exclude credentials."),
             row![
                 control("Import backup…", E::Import, idle, false),
                 control("Export…", E::Export, idle, false),

@@ -41,6 +41,13 @@ fn main() -> iced::Result {
         .theme(view::theme)
         .scale_factor(App::desktop_scale)
         .window(iced::window::Settings {
+            icon: ::image::load_from_memory(include_bytes!("../assets/icon.png"))
+                .ok()
+                .and_then(|img| {
+                    let rgba = img.into_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    iced::window::icon::from_rgba(rgba.into_raw(), w, h).ok()
+                }),
             size: Size::new(1280., 860.),
             exit_on_close_request: false,
             // Keep native window controls, including full screen and tiling.

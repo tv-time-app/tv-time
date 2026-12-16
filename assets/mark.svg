@@ -1,7 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
-  <g stroke="black" stroke-linecap="round" fill="none">
-    <rect x="4" y="6" width="32" height="22" rx="4" stroke-width="3.5"/>
-    <path d="M13 34H27" stroke-width="3.5"/>
-  </g>
-  <path fill="black" d="M16 13Q16 10.4 18.3 11.7L26 16Q27.7 17 26 18L18.3 22.3Q16 23.6 16 21Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="405 356 224 224">
+  <path fill="black" fill-rule="evenodd" d="M441 397Q441 355 478 375L613 452Q640 468 613 484L478 562Q441 582 441 540ZM478 427a14 14 0 1 1 28 0v35l33 19a14 14 0 1 1 -14 24l-40-23q-7-4-7-12Z"/>
 </svg>

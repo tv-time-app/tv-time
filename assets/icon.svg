@@ -5,21 +5,8 @@
       <stop offset=".62" stop-color="#101010"/>
       <stop offset="1" stop-color="#050505"/>
     </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#696969"/>
-      <stop offset=".5" stop-color="#202020"/>
-      <stop offset="1" stop-color="#000000"/>
-    </linearGradient>
-    <filter id="depth" x="-20%" y="-20%" width="140%" height="145%">
-      <feGaussianBlur stdDeviation="16"/>
-    </filter>
     <path id="tile" d="M390 102H634C730 102 778 102 830 129C857 143 881 167 895 194C922 246 922 294 922 390V634C922 730 922 778 895 830C881 857 857 881 830 895C778 922 730 922 634 922H390C294 922 246 922 194 895C167 881 143 857 129 830C102 778 102 730 102 634V390C102 294 102 246 129 194C143 167 167 143 194 129C246 102 294 102 390 102Z"/>
   </defs>
-  <use href="#tile" fill="black" opacity=".3" y="15" filter="url(#depth)"/>
-  <use href="#tile" fill="url(#graphite)" stroke="url(#rim)" stroke-width="4"/>
-  <g fill="none" stroke="white" stroke-linecap="round">
-    <rect x="263" y="309" width="498" height="318" rx="64" stroke-width="54"/>
-    <path d="M398 724H626" stroke-width="48"/>
-  </g>
-  <path fill="white" fill-rule="evenodd" d="M441 397Q441 355 478 375L613 452Q640 468 613 484L478 562Q441 582 441 540ZM478 427a14 14 0 1 1 28 0v35l33 19a14 14 0 1 1 -14 24l-40-23q-7-4-7-12Z"/>
+  <use href="#tile" fill="url(#graphite)"/>
+  <path fill="white" fill-rule="evenodd" transform="translate(512 512) scale(3) translate(-517 -468)" d="M441 397Q441 355 478 375L613 452Q640 468 613 484L478 562Q441 582 441 540ZM478 427a14 14 0 1 1 28 0v35l33 19a14 14 0 1 1 -14 24l-40-23q-7-4-7-12Z"/>
 </svg>

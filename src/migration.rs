@@ -275,7 +275,7 @@ pub async fn import(api: &Api, library: Library, bytes: &[u8]) -> Outcome<Review
     }
     let series = v["series"]
         .as_object()
-        .ok_or("Expected a DuckieTV or TV Time backup.")?;
+        .ok_or("Choose a TV Time backup or a supported legacy JSON file.")?;
     let trakt = flag(&v["settings"]["useTrakt_id"]);
     if trakt {
         api.validate()?
