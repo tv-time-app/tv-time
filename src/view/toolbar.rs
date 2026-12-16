@@ -7,32 +7,8 @@ const LENS: &str = "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21";
 const PREV: &str = "M15 5L8 12L15 19";
 const NEXT: &str = "M9 5L16 12L9 19";
 const FUNNEL: &str = "M3 5H21L14 13V19L10 21V13Z";
-const SETUP: &str = "M9.5 4L10 2H14L14.5 4L16 5L18.5 4L21 7.5L19.5 9.5L20 12L22 13L21 17L18.5 17L17 19L17 21L13 22L12 20H10L8 21L5 19L5.5 16.5L4 15L2 14.5V10L4 9L5 7L4.5 5L8 3Z M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12";
 const MONTH: &str = "M5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19V6Q3 4 5 4M7 2V6M17 2V6M3 9H21M9 9V21M15 9V21M3 15H21";
 const WEEK: &str = "M5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19V6Q3 4 5 4M7 2V6M17 2V6M3 9H21M7 13V17M12 13V17M17 13V17";
-
-fn floating(t: &Theme) -> container::Style {
-    let p = Colors::of(t);
-    let glass = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(
-            0.,
-            Color::WHITE.scale_alpha(if p.dark { 0.17 } else { 0.95 }),
-        )
-        .add_stop(0.48, p.card.scale_alpha(0.67))
-        .add_stop(1., p.card.scale_alpha(0.88));
-    container::Style::default()
-        .background(glass)
-        .border(
-            iced::border::rounded(24)
-                .width(1)
-                .color(p.ink.scale_alpha(0.08)),
-        )
-        .shadow(iced::Shadow {
-            color: Color::BLACK.scale_alpha(if p.dark { 0.23 } else { 0.065 }),
-            offset: iced::Vector::new(0., 2.),
-            blur_radius: 12.,
-        })
-}
 
 fn split<'a>() -> Ui<'a> {
     container(space().width(1).height(15))
@@ -192,7 +168,7 @@ impl App {
             .padding(iced::Padding::default().left(13).right(8).top(3).bottom(3))
             .max_width(268)
             .width(Fill)
-            .style(floating)
+            .style(|t| bg(Colors::of(t).card).border(iced::border::rounded(20)))
             .into()
     }
     fn index_search(&self) -> Option<Msg> {
@@ -339,31 +315,33 @@ impl App {
         if !self.charts.visible {
             tools = tools.push(split());
         }
-        tools = tools.push(tool(
-            "settings",
-            lang.label("Settings"),
-            SETUP,
-            self.settings.is_some(),
-            Msg::Setting(Section::Home),
-        ));
-        let actions = container(tools).padding(3).style(floating);
-        if self.page == Page::Discover {
-            let label = lang.label(if self.charts.visible {
-                "Weekly movie chart"
-            } else {
-                "Discover"
-            });
-            return row![
-                text(label)
-                    .size(if self.window.width < 980. { 14 } else { 17 })
-                    .font(DISPLAY),
-                actions
-            ]
-            .spacing(12)
-            .align_y(Center)
-            .into();
+        let settings = button(
+            container(
+                text(lang.label("Settings"))
+                    .font(SEMIBOLD)
+                    .size(if self.window.width < 980. { 12 } else { 14 })
+                    .wrapping(text::Wrapping::None),
+            )
+            .center_y(32)
+            .id("settings"),
+        )
+        .padding([0, 7])
+        .style(|t, state| {
+            let mut style = paint(t, CLEAR, state);
+            if state == button::Status::Active {
+                style.text_color = Colors::of(t).muted;
+            }
+            style
+        })
+        .on_press(Msg::Setting(Section::Home));
+        if self.charts.visible {
+            tools = tools.push(
+                text(lang.label("Weekly movie chart"))
+                    .size(14)
+                    .font(SEMIBOLD),
+            );
         }
-        actions.into()
+        tools.push(settings).into()
     }
     pub(super) fn toolbar(&self) -> Ui<'_> {
         let lang = self.display.language;
@@ -427,11 +405,11 @@ impl App {
             container(self.top_search())
                 .width(Fill)
                 .padding(iced::Padding::default().left(inset).right(10)),
-            container(tabs).padding(3).style(floating).id("tabs"),
+            container(tabs).id("tabs"),
             container(self.top_actions()).align_right(Fill)
         ]
         .align_y(Center)
-        .height(58)
+        .height(48)
         .padding([0, 12]);
         // Let ordinary clicks complete before entering the native drag loop.
         // Waiting for motion keeps the second click available for zoom.
