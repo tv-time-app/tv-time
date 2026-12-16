@@ -43,37 +43,6 @@ fn event_slots(height: f32, weeks: usize, error: bool) -> usize {
     let cell = (height - 156. - if error { 56. } else { 0. }) / weeks as f32;
     ((cell - 35.) / 23.).clamp(1., 14.) as usize
 }
-// The same seven columns cover a wide window and an open inspector.
-// Reserve room for wide glyphs. An optional code never forces a title
-// to truncate, and a grouped count takes priority over the code.
-fn glyph_width(c: char) -> f32 {
-    match c {
-        'i' | 'j' | 't' | 'f' | 'l' | 'I' | ' ' | '.' | ',' | ':' | ';' | '\'' => 0.33,
-        'W' | 'M' | 'w' | 'm' | '@' => 0.92,
-        'A'..='Z' => 0.72,
-        _ if c.is_ascii() => 0.59,
-        _ => 1.0,
-    }
-}
-fn text_width(s: &str, size: f32) -> f32 {
-    s.chars().map(glyph_width).sum::<f32>() * size
-}
-fn fit(s: &str, width: f32, size: f32) -> String {
-    if text_width(s, size) <= width {
-        return s.into();
-    }
-    let mut remaining = width - size;
-    let mut name = String::new();
-    for c in s.chars() {
-        remaining -= glyph_width(c) * size;
-        if remaining < 0. {
-            break;
-        }
-        name.push(c);
-    }
-    format!("{}…", name.trim_end())
-}
-
 fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
     let fill = match state {
         button::Status::Hovered => p.ink.scale_alpha(if p.dark { 0.12 } else { 0.07 }),
@@ -89,25 +58,6 @@ fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
 }
 
 impl App {
-    fn hint<'a>(&self, control: impl Into<Ui<'a>>, words: String) -> Ui<'a> {
-        // The mark and episode are siblings. Never open two opposing
-        // tooltips or reveal content through an open settings sheet.
-        if self.settings.is_some() {
-            return control.into();
-        }
-        let p = self.colors();
-        tooltip(
-            control,
-            container(text(words).size(13).color(p.paper)).max_width(300),
-            tooltip::Position::Top,
-        )
-        .style(move |_| bg(p.ink).border(iced::border::rounded(10)))
-        .padding(9)
-        .gap(6)
-        .delay(std::time::Duration::from_millis(450))
-        .into()
-    }
-
     fn week_scroll<'a>(&self, list: Column<'a, Msg>) -> Ui<'a> {
         let p = self.colors();
         let scroller = scrollable(list.padding(iced::Padding {
@@ -159,20 +109,14 @@ impl App {
         let heading = if checked { p.muted } else { p.ink };
         let mark = line.count == 1 && width >= 89.;
         let available = width - 10. - if mark { 22. } else { 0. };
-        let size = if weekly {
-            14.
-        } else if width >= 126. {
-            13.
-        } else {
-            12.
-        };
+        let size = if width >= 126. { 13. } else { 12. };
         let mut info = column![].width(Fill);
         let count = format!("×{}", line.count);
         let suffix = if line.count > 1 && !weekly {
             &count
         } else if self.display.codes
             && !weekly
-            && text_width(&show.name, size) + code.len() as f32 * 6.75 + 8. <= available
+            && measure(&show.name, size, SEMIBOLD) + code.len() as f32 * 6.75 + 8. <= available
         {
             &code
         } else {
@@ -184,22 +128,16 @@ impl App {
             } else {
                 suffix.chars().count() as f32 * 6.75 + 5.
             };
-        let title = if weekly {
-            truncate(&show.name, 38)
-        } else {
-            fit(&show.name, title_width, size)
-        };
         let mut headline = row![
-            text(title)
+            text(single_line(&show.name, title_width, size, SEMIBOLD))
                 .width(Fill)
                 .font(SEMIBOLD)
                 .size(size)
+                .height(if weekly { 18 } else { 17 })
+                .align_y(Center)
                 .color(heading)
-                .wrapping(if weekly {
-                    text::Wrapping::WordOrGlyph
-                } else {
-                    text::Wrapping::None
-                })
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None)
         ]
         .align_y(Center)
         .spacing(4);
@@ -214,20 +152,22 @@ impl App {
             .filter(|t| !t.is_empty())
             .unwrap_or(&ep.title);
         if weekly {
-            info = info.spacing(5);
+            // Keep the same baselines across all seven days, even when the
+            // episode title is missing or this slot represents several episodes.
             let caption = if line.count > 1 {
                 lang.episodes(line.count)
             } else {
-                truncate(ep_title, 45)
+                single_line(ep_title, available, 12., BODY)
             };
-            if !caption.is_empty() {
-                info = info.push(
-                    text(caption)
-                        .size(12.5)
-                        .color(p.muted)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                );
-            }
+            info = info.spacing(3).push(
+                text(caption)
+                    .size(12)
+                    .height(16)
+                    .align_y(Center)
+                    .color(p.muted)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            );
             let meta_line = if self.display.codes
                 && line.count == 1
                 && (code.len() + 7) as f32 * 6.8 <= available
@@ -236,7 +176,15 @@ impl App {
             } else {
                 air.clone()
             };
-            info = info.push(text(meta_line).font(MONO).size(11).color(p.muted));
+            info = info.push(
+                text(meta_line)
+                    .font(MONO)
+                    .size(11)
+                    .height(14)
+                    .align_y(Center)
+                    .wrapping(text::Wrapping::None)
+                    .color(p.muted),
+            );
         }
         let body = button(info)
             .width(Fill)
@@ -290,7 +238,7 @@ impl App {
             );
         }
         if weekly {
-            strip.into()
+            strip.height(70).into()
         } else {
             strip.align_y(Center).height(22).into()
         }
@@ -305,9 +253,9 @@ impl App {
             .unwrap_or_else(|| {
                 tv_time_core::calendar_origin(self.start, self.library.monday_first)
             });
-        let days = self.library.days::<42, _>(origin, &Local);
+        let days = self.filtered_days::<42>(origin);
         let wide = self.window.width - 40. - if self.has_drawer() { INSPECTOR } else { 0. };
-        let cell_width = (wide - 6.) / 7. - if weekly { 19. } else { 8. };
+        let cell_width = (wide - 6.) / 7. - if weekly { 15. } else { 8. };
         let narrow = wide < 570.;
         let compact = self.window.height < 710. || narrow;
         let label = if weekly {
@@ -315,39 +263,7 @@ impl App {
         } else {
             lang.month(self.start)
         };
-        let prev = tool(
-            if weekly {
-                lang.label("Previous week")
-            } else {
-                lang.label("Previous month")
-            },
-            "M15 6L9 12L15 18",
-            Msg::Month(-1),
-        );
-        let next = tool(
-            if weekly {
-                lang.label("Next week")
-            } else {
-                lang.label("Next month")
-            },
-            "M9 6L15 12L9 18",
-            Msg::Month(1),
-        );
-        let title_room = if narrow {
-            wide - 200.
-        } else {
-            (wide - 162.) / 2. - 32.
-        };
-        let title_size = (title_room / text_width(&label, 1.)).clamp(
-            16.,
-            if narrow {
-                19.
-            } else if compact {
-                23.
-            } else {
-                30.
-            },
-        );
+        let title_size = if compact { 23. } else { 30. };
         let picker = button(
             row![
                 title(&label).size(title_size),
@@ -359,47 +275,7 @@ impl App {
         .padding([4, 5])
         .on_press(Msg::ChooseMonth)
         .style(|t, s| paint(t, CLEAR, s));
-        let segment = |name, active: bool| {
-            button(
-                container(text(lang.label(name)).size(13).font(SEMIBOLD))
-                    .center_x(70)
-                    .center_y(28),
-            )
-            .padding(0)
-            .on_press_maybe((!active).then_some(Msg::SwitchWeek))
-            .style(move |_, status| {
-                let fill = if active {
-                    p.card
-                } else if status == button::Status::Hovered {
-                    p.line
-                } else {
-                    Color::TRANSPARENT
-                };
-                button::Style {
-                    text_color: if active { p.ink } else { p.muted },
-                    border: iced::border::rounded(8),
-                    ..Default::default()
-                }
-                .with_background(fill)
-            })
-        };
-        let switch = container(row![segment("Month", !weekly), segment("Week", weekly)])
-            .padding(3)
-            .style(move |_| bg(p.ink.scale_alpha(0.075)).border(iced::border::rounded(11)));
-        let today = ghost(lang.label("Today"), Msg::MonthHome).padding([8, 9]);
-        let navigation = row![prev, today, next].align_y(Center);
-        let bar = if narrow {
-            row![picker, space().width(Fill), navigation]
-        } else {
-            row![
-                container(picker).width(Fill),
-                switch,
-                container(navigation).align_right(Fill)
-            ]
-            .spacing(8)
-        }
-        .align_y(Center)
-        .height(if compact { 48 } else { 62 });
+        let bar = container(picker).center_y(if compact { 38 } else { 52 });
         let mut labels = row![].spacing(1);
         for i in 0..7 {
             let date = origin + Days::new(i);
@@ -507,8 +383,8 @@ impl App {
                     max
                 };
                 let mut list = column![]
-                    .spacing(if weekly { 5 } else { 1 })
-                    .padding([2, if weekly { 5 } else { 3 }])
+                    .spacing(if weekly { 3 } else { 1 })
+                    .padding([2, if weekly { 0 } else { 3 }])
                     .width(Fill);
                 for (j, line) in lines.iter().take(visible).enumerate() {
                     if weekly && j > 0 {
@@ -575,15 +451,6 @@ impl App {
                 .spacing(6)
                 .height(44),
             );
-        } else if narrow {
-            month = month.push(ghost(
-                if weekly {
-                    lang.label("Month")
-                } else {
-                    lang.label("Week")
-                },
-                Msg::SwitchWeek,
-            ));
         }
         month
             .padding(

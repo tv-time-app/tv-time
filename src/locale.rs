@@ -75,6 +75,9 @@ const STRINGS: &[[&str;4]] = &[
     ["All seasons","كل المواسم","Toutes les saisons","Temporadas"],
     ["Season","الموسم","Saison","Temporada"],
     ["Mark unwatched","تحديد كغير مشاهَدة","Marquer comme non vu","Marcar como no visto"],
+    ["Mark all watched","تحديد الكل كمشاهَد","Tout marquer comme vu","Marcar todo como visto"],
+    ["Mark season watched","تحديد الموسم كمشاهَد","Marquer la saison vue","Marcar temporada vista"],
+    ["Caught up","شاهدت كل الحلقات","À jour","Al día"],
     ["Mark watched","تحديد كمشاهَدة","Marquer comme vu","Marcar como visto"],
     ["Previous week","الأسبوع السابق","Semaine précédente","Semana anterior"],
     ["Previous month","الشهر السابق","Mois précédent","Mes anterior"],
@@ -308,7 +311,11 @@ impl Language {
     }
     pub fn mark(self, n: usize) -> String {
         if self == Self::English {
-            format!("Mark {n} aired episodes watched")
+            if n == 1 {
+                "Mark 1 aired episode watched?".into()
+            } else {
+                format!("Mark {n} aired episodes watched?")
+            }
         } else {
             format!("{} ({n})", self.label("Mark aired episodes watched"))
         }

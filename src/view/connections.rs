@@ -12,7 +12,7 @@ fn control<'a>(label: &str, event: E, enabled: bool, primary: bool) -> Button<'a
     )
 }
 
-fn field<'a>(hint: &str, value: &str) -> TextInput<'a, Msg> {
+pub(super) fn field<'a>(hint: &str, value: &str) -> TextInput<'a, Msg> {
     text_input(hint, value)
         .size(15)
         .padding([10, 14])
@@ -52,12 +52,7 @@ fn heading<'a>(label: &str) -> Row<'a, Msg> {
 }
 
 fn page<'a>(name: &str, content: Column<'a, Msg>) -> Ui<'a> {
-    let header = row![
-        title(name),
-        space().width(Fill),
-        action("Done", Some(Msg::Go(Page::Schedule)), CARD)
-    ]
-    .align_y(Center);
+    let header = title(name);
     let inner = column![header, content.spacing(16)]
         .spacing(20)
         .width(Fill)
@@ -367,8 +362,6 @@ impl App {
                 .spacing(6)
                 .width(Fill)
         };
-        let ready =
-            !s.job_pending && !s.searching && source.configured() && !s.term.trim().is_empty();
         // Resolving a selection or showing the save dialog also sets
         // searching. Only the initial result list needs placeholders.
         let awaiting_results = s.searching
@@ -432,31 +425,8 @@ impl App {
                 body = body.push(fields);
             }
         }
-        body = body.push(
-            row![
-                editable("term", "Show or episode", &s.term)
-                    .on_submit_maybe(ready.then(|| msg(E::Search))),
-                control(
-                    if s.filters { "Hide filters" } else { "Filters" },
-                    E::Filters,
-                    true,
-                    false
-                ),
-                control(
-                    if awaiting_results {
-                        "Searching…"
-                    } else {
-                        "Search"
-                    },
-                    E::Search,
-                    ready,
-                    s.connected
-                )
-            ]
-            .align_y(Center)
-            .spacing(10),
-        );
         if awaiting_results {
+            body = body.push(note("Searching…"));
             for width in [276, 214] {
                 body = body.push(
                     row![
@@ -547,21 +517,11 @@ impl App {
         let s = &self.services;
         let ready = !s.job_pending;
 
-        let mut input = column![
-            heading(if s.show_source {
-                "Search indexer"
-            } else {
-                "Add transfer"
-            })
-            .push(ghost(
-                if s.show_source {
-                    "Use magnet or file"
-                } else {
-                    "Search indexer"
-                },
-                msg(E::Indexer)
-            ))
-        ];
+        let mut input = column![heading(if s.show_source {
+            "Search indexer"
+        } else {
+            "Add transfer"
+        })];
         if let Some(name) = s.target_name(&self.library) {
             input = input.push(
                 row![

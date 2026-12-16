@@ -595,12 +595,13 @@ mod tests {
     fn synology_fallback_opens_the_normal_file_picker_and_clears_credentials() {
         let (dir, mut app) = fixture();
         let click = |app: &mut App, label: &str| {
-            let mut sim = Simulator::with_size(
-                Default::default(),
-                iced::Size::new(726., 725.),
-                app.media_view(),
-            );
-            sim.click(label).unwrap();
+            let mut sim =
+                Simulator::with_size(Default::default(), iced::Size::new(726., 725.), app.view());
+            if label == "Back" {
+                sim.click(iced::widget::Id::new("back")).unwrap();
+            } else {
+                sim.click(label).unwrap();
+            }
             let messages = sim.into_messages().collect::<Vec<_>>();
             assert_eq!(messages.len(), 1);
             for msg in messages {
@@ -635,12 +636,13 @@ mod tests {
     fn compact_media_panel_search_and_back() {
         let (_dir, mut app) = fixture();
         let click = |app: &mut App, label: &str| {
-            let mut sim = Simulator::with_size(
-                Default::default(),
-                iced::Size::new(725., 510.),
-                app.media_view(),
-            );
-            sim.click(label).unwrap();
+            let mut sim =
+                Simulator::with_size(Default::default(), iced::Size::new(725., 510.), app.view());
+            if label == "Back" {
+                sim.click(iced::widget::Id::new("back")).unwrap();
+            } else {
+                sim.click(label).unwrap();
+            }
             for msg in sim.into_messages() {
                 if let Msg::Media(event) = msg {
                     let _ = app.media_event(*event);

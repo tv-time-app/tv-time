@@ -59,43 +59,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tv-time"
-version = "0.3.1"
-dependencies = [
- "tv-time-core",
- "base64 0.22.1",
- "bendy",
- "chrono",
- "data-encoding",
- "directories",
- "iced",
- "iced_test",
- "image",
- "keyring",
- "open",
- "quick-xml 0.39.4",
- "reqwest",
- "rfd",
- "scraper",
- "serde",
- "serde_json",
- "sha1",
- "tempfile",
- "tokio",
- "tray-icon",
- "url",
- "wiremock",
-]
-
-[[package]]
-name = "tv-time-core"
-version = "0.3.0"
-dependencies = [
- "chrono",
- "serde",
-]
-
-[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4924,6 +4887,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tv-time"
+version = "0.3.2"
+dependencies = [
+ "base64 0.22.1",
+ "bendy",
+ "chrono",
+ "data-encoding",
+ "directories",
+ "iced",
+ "iced_test",
+ "image",
+ "keyring",
+ "open",
+ "quick-xml 0.39.4",
+ "reqwest",
+ "rfd",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "ttf-parser",
+ "tv-time-core",
+ "unicode-segmentation",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "tv-time-core"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "serde",
 ]
 
 [[package]]

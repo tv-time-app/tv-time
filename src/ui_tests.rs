@@ -19,6 +19,18 @@ fn render(app: &App) -> Simulator<'_, Msg> {
         app.view(),
     )
 }
+fn click_icon(app: &mut App, id: &'static str) {
+    let mut sim = render(app);
+    sim.click(iced::widget::Id::new(id)).unwrap();
+    let events = sim.into_messages().collect::<Vec<_>>();
+    assert!(
+        events.iter().any(|m| !matches!(m, Msg::TitlePress(_))),
+        "Inactive icon {id}"
+    );
+    for msg in events {
+        let _ = app.update(msg);
+    }
+}
 fn click(app: &mut App, label: &str) {
     let mut sim = render(app);
     sim.click(label).unwrap();
@@ -101,7 +113,13 @@ fn crowded_day_and_episode_controls() {
     click(&mut app, "Northbound");
     assert_eq!(app.selection, Some(0));
     snapshot(&app, "show");
-    click(&mut app, "Close");
+    let mut sim = render(&app);
+    sim.click(iced::widget::Id::new("inspector-close")).unwrap();
+    let events: Vec<_> = sim.into_messages().collect();
+    assert!(matches!(&events[..], [Msg::ClosePanel]));
+    for event in events {
+        let _ = app.update(event);
+    }
     assert!(app.selection.is_none());
     app.window = Size::new(1220., 820.);
     snapshot(&app, "month");
@@ -118,6 +136,7 @@ fn month_picker_and_poster_fallback() {
     snapshot(&app, "favorites");
     click(&mut app, "Blue Harbor");
     assert_eq!(app.selection, Some(1));
+    click(&mut app, "Details");
     click(&mut app, "Remove");
     click(&mut app, "Cancel");
     assert!(app.library.show(1).is_some() && !app.confirming);
@@ -179,23 +198,23 @@ fn desktop_navigation() {
     snapshot(&app, "calendar");
     click(&mut app, "Library");
     snapshot(&app, "library");
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     click(&mut app, "Downloads");
     snapshot(&app, "download-settings");
     click(&mut app, "Open downloads");
     snapshot(&app, "downloads");
     assert_eq!(app.page, Page::Transfers);
-    click(&mut app, "Search indexer");
+    click_icon(&mut app, "indexer");
     assert!(app.services.show_source);
     snapshot(&app, "indexer");
-    click(&mut app, "Done");
-    click(&mut app, "Settings");
+    click_icon(&mut app, "done");
+    click_icon(&mut app, "settings");
     click(&mut app, "Sync & backups");
     app.services.client_id.clear();
     snapshot(&app, "sync");
     click(&mut app, "Close");
     click(&mut app, "Library");
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     click(&mut app, "Calendar options");
     click(&mut app, "Unwatched this month");
     assert!(app.backlog);
@@ -207,7 +226,7 @@ fn desktop_navigation() {
     click(&mut app, "Library");
     snapshot(&app, "first-run");
     assert!(render(&app).find("Sync & backups").is_err());
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     snapshot(&app, "settings");
     click(&mut app, "Close");
     assert!(app.settings.is_none());
@@ -218,7 +237,7 @@ fn desktop_navigation() {
 fn appearance_week_and_library_controls() {
     let (dir, mut app) = fixture();
     app.window = Size::new(1180., 780.);
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     click(&mut app, "Light");
     assert!(!app.colors().dark);
     click(&mut app, "System");
@@ -230,17 +249,17 @@ fn appearance_week_and_library_controls() {
     snapshot(&app, "appearance");
     click(&mut app, "Close");
     snapshot(&app, "light");
-    click(&mut app, "Week");
+    click_icon(&mut app, "week");
     assert_eq!(app.week, Some(app.today));
     snapshot(&app, "week");
     let _ = app.update(Msg::Month(1));
     assert_eq!(app.week, Some(app.today + chrono::Days::new(7)));
-    click(&mut app, "Today");
+    click_icon(&mut app, "today");
     assert_eq!(app.week, Some(app.today));
-    click(&mut app, "Month");
+    click_icon(&mut app, "month");
     assert_eq!(app.week, None);
     click(&mut app, "Library");
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     click(&mut app, "Library & metadata");
     click(&mut app, "List");
     click(&mut app, "Close");
@@ -386,7 +405,7 @@ fn settings_is_modal_and_preserves_calendar_selection() {
     assert!(render(&app).find("Sync").is_err());
     assert!(render(&app).find("Unwatched").is_err());
     assert!(render(&app).find("Downloads").is_err());
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     assert!(!app.has_drawer());
     assert_eq!(app.settings, Some(view::Section::Home));
     snapshot(&app, "popover");
@@ -404,7 +423,7 @@ fn settings_is_modal_and_preserves_calendar_selection() {
     assert_eq!(app.settings, None);
     assert!(app.month_picker.is_none());
     click(&mut app, "5 episodes");
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     assert_eq!(app.day, Some(app.today));
     assert!(app.has_drawer());
     for event in iced_test::simulator::tap_key(iced::keyboard::key::Named::Escape, None) {
@@ -470,21 +489,21 @@ fn library_watch_button_combines_with_search_and_counts_the_whole_library() {
         assert!(library.find(removed).is_err());
     }
     drop(library);
-    click(&mut app, "All shows");
+    click_icon(&mut app, "watch-filter");
     assert_eq!(app.visible_shows().len(), 3);
     let _ = app.update(Msg::Filter("   bLuE  ".into()));
     assert_eq!(app.visible_shows()[0].id, 1);
     render(&app).find("5 shows").unwrap();
-    click(&mut app, "Unwatched");
+    click_icon(&mut app, "watch-filter");
     assert!(app.visible_shows().is_empty());
     click(&mut app, "Clear filter");
     assert_eq!(app.visible_shows().len(), 5);
-    click(&mut app, "All shows");
-    click(&mut app, "Unwatched");
+    click_icon(&mut app, "watch-filter");
+    click_icon(&mut app, "watch-filter");
     assert_eq!(app.visible_shows().len(), 1);
     assert_eq!(app.visible_shows()[0].id, 0);
     snapshot(&app, "library-watched");
-    click(&mut app, "Watched");
+    click_icon(&mut app, "watch-filter");
     assert_eq!(app.visible_shows().len(), 5);
 }
 
@@ -498,7 +517,7 @@ fn credits_live_only_in_library_preferences() {
         assert!(ui.find(credit).is_err());
         assert!(ui.find("Sync").is_err());
     }
-    click(&mut app, "Settings");
+    click_icon(&mut app, "settings");
     click(&mut app, "Library & metadata");
     render(&app).find(credit).unwrap();
     snapshot(&app, "library-settings");
@@ -510,7 +529,7 @@ fn credits_live_only_in_library_preferences() {
 fn titlebar_clicks_and_tab_clicks_are_distinct() {
     let (_dir, app) = fixture();
     let mut sim = render(&app);
-    sim.point_at(iced::Point::new(168., 36.));
+    sim.point_at(iced::Point::new(180., 5.));
     sim.simulate(iced_test::simulator::click());
     sim.simulate(iced_test::simulator::click());
     let events = sim.into_messages().collect::<Vec<_>>();
@@ -750,4 +769,180 @@ async fn live_discover_scroll_with_genre() {
             .len(),
         rows.len()
     );
+}
+
+#[test]
+fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
+    use iced::widget::Id;
+    use integrations::{Event, Scope};
+    let (_dir, mut app) = fixture();
+    app.window = Size::new(1280., 860.);
+    app.display.appearance = Appearance::Light;
+    app.week = Some(app.today);
+    let show = app.library.shows.iter_mut().find(|s| s.id == 0).unwrap();
+    show.name = "A Knight of the Seven Kingdoms".into();
+    show.episodes[2].season = 2;
+    show.episodes[3].season = 2;
+    show.episodes[3].airs = Some(
+        Local
+            .with_ymd_and_hms(2099, 1, 1, 18, 0, 0)
+            .unwrap()
+            .to_utc(),
+    );
+    show.episodes[2].title =
+        "A very long chapter title that should never make the episode controls move".into();
+    let _ = app.update(Msg::Select(0));
+    let _ = app.update(Msg::Season(Some(1)));
+    click(&mut app, "Mark season watched");
+    assert!(app.confirm_watch);
+    click(&mut app, "Mark watched");
+    let episodes = &app.library.show(0).unwrap().episodes;
+    assert!(episodes[..2].iter().all(|e| e.marks.watched_at.is_some()));
+    assert!(episodes[2..].iter().all(|e| e.marks.watched_at.is_none()));
+    click_icon(&mut app, "show-download");
+    assert_eq!(app.services.term, "A Knight of the Seven Kingdoms S01");
+    assert_eq!(app.services.target, None);
+    assert_eq!(
+        app.services.finder.as_ref().unwrap().scope,
+        Scope::Season(1)
+    );
+    click_icon(&mut app, "finder-close");
+    assert_eq!(app.season, Some(1));
+    let _ = app.update(Msg::Season(None));
+    snapshot(&app, "show-card");
+    click_icon(&mut app, "show-download");
+    assert!(app.services.term.ends_with(" Complete"));
+    assert_eq!(app.services.target, None);
+    let epoch = app.services.search_epoch;
+    click_icon(&mut app, "finder-close");
+    click_icon(&mut app, "link-0-4");
+    assert_eq!(app.services.target, Some((0, 4)));
+    assert!(app.services.term.ends_with("S02E04"));
+    let _ = app.service(Event::Matches(
+        epoch,
+        None,
+        Ok(vec![indexer::Candidate::default()]),
+    ));
+    assert!(app.services.results.is_empty());
+    let _ = app.service(Event::FindWith(sources::Engine::Knaben));
+    let epoch = app.services.search_epoch;
+    let results = (1..=5)
+        .map(|i| indexer::Candidate {
+            title: format!("A Knight of the Seven Kingdoms S02E04 · Sample {i}"),
+            seeds: 100 - i,
+            bytes: i * 500_000_000,
+            origin: Some(sources::Engine::Knaben),
+            ..Default::default()
+        })
+        .collect();
+    let _ = app.service(Event::Matches(epoch, None, Ok(results)));
+    click_icon(&mut app, "listing-1");
+    assert_eq!(app.services.finder.as_ref().unwrap().selected, Some(1));
+    snapshot(&app, "finder");
+    app.window = Size::new(820., 590.);
+    app.display.appearance = Appearance::Dark;
+    snapshot(&app, "finder-compact");
+    let mut sim = render(&app);
+    sim.click("Save .torrent").unwrap();
+    assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(n,1,integrations::Selection::Save) if n==epoch))));
+    click_icon(&mut app, "finder-close");
+    assert_eq!(app.page, Page::Schedule);
+    assert_eq!(app.selection, Some(0));
+    assert!(app.services.finder.is_none() && app.services.target.is_none());
+    assert_eq!(app.services.source.engine, sources::Engine::Torznab);
+    let mut sim = render(&app);
+    sim.click(Id::new("show-refresh")).unwrap();
+    assert!(sim.into_messages().any(|m| matches!(m, Msg::Load(0, _))));
+    click(&mut app, "Mark all watched");
+    click(&mut app, "Mark watched");
+    let episodes = &app.library.show(0).unwrap().episodes;
+    assert!(episodes[..3].iter().all(|e| e.marks.watched_at.is_some()));
+    assert!(episodes[3].marks.watched_at.is_none());
+}
+
+#[test]
+fn week_aligns_rows_after_long_or_empty_titles() {
+    let (_dir, mut app) = fixture();
+    app.week = Some(app.today);
+    app.library.shows.clear();
+    for (i, name) in [
+        "The longest series name in the world and a very long subtitle",
+        "Brief",
+        "East",
+        "West",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ep = Episode {
+            id: i as u64,
+            season: 1,
+            number: Some(1),
+            special: false,
+            marks: Default::default(),
+            title: if i == 0 {
+                "A long title with a forced\nline break and more text for the second and third lines".into()
+            } else {
+                String::new()
+            },
+            airs: Some(
+                Local
+                    .with_ymd_and_hms(2026, 5, 11 + (i as u32 % 2), 9 + i as u32, 0, 0)
+                    .unwrap()
+                    .to_utc(),
+            ),
+        };
+        app.library.merge(Show {
+            id: i as u64,
+            name: name.to_string(),
+            episodes: vec![ep],
+        });
+    }
+    for width in [820., 1280.] {
+        app.window = Size::new(width, 740.);
+        let mut sim = render(&app);
+        let left = sim.find("East").unwrap().visible_bounds().unwrap();
+        let right = sim.find("West").unwrap().visible_bounds().unwrap();
+        assert!((left.y - right.y).abs() < 0.5);
+        assert!(left.height <= 18. && right.height <= 18.);
+    }
+}
+
+#[test]
+fn floating_controls_keep_search_and_bulk_edits_in_scope() {
+    use iced::widget::Id;
+    let (_dir, mut app) = fixture();
+    for width in [820., 1440.] {
+        app.window = Size::new(width, 740.);
+        for page in [Page::Library, Page::Discover, Page::Schedule] {
+            app.page = page;
+            let mut sim = render(&app);
+            let tabs = sim.find(Id::new("tabs")).unwrap().visible_bounds().unwrap();
+            let settings = sim
+                .find(Id::new("settings"))
+                .unwrap()
+                .visible_bounds()
+                .unwrap();
+            assert!((tabs.center_x() - width / 2.).abs() < 1.);
+            assert!(settings.x > tabs.x + tabs.width);
+            assert!(settings.x + settings.width <= width);
+        }
+    }
+    let _ = app.update(Msg::CalendarFilter("blue".into()));
+    assert_eq!(app.filtered_days::<1>(app.today)[0].len(), 1);
+    let _ = app.update(Msg::MarkDay(app.today));
+    assert!(
+        app.library.show(1).unwrap().episodes[1]
+            .marks
+            .watched_at
+            .is_some()
+    );
+    assert!(
+        app.library.show(0).unwrap().episodes[1]
+            .marks
+            .watched_at
+            .is_none()
+    );
+    click_icon(&mut app, "clear-search");
+    assert_eq!(app.filtered_days::<1>(app.today)[0].len(), 5);
 }

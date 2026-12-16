@@ -118,6 +118,7 @@ enum Msg {
     DownloadSeason(u64, Option<u32>),
     Setting(view::Section),
     DismissSettings,
+    ConfirmWatch(bool),
     MarkSeason(u64, Option<u32>),
     ShowSpecials(u64, Option<bool>),
     Go(Page),
@@ -152,6 +153,7 @@ enum Msg {
     ClosePanel,
     Backlog,
     Tick,
+    CalendarFilter(String),
     Query(String),
     Search,
     Results(u64, Result<Vec<Hit>, String>),
@@ -202,12 +204,14 @@ struct App {
     pending: bool,
     request: u64,
     selection: Option<u64>,
+    confirm_watch: bool,
     confirming: bool,
     error: Option<String>,
     limit: usize,
     window: Size,
     month_picker: Option<i32>,
     poster_limit: usize,
+    calendar_filter: String,
     filter: String,
     watch_filter: WatchFilter,
     season: Option<u32>,
@@ -237,6 +241,19 @@ impl App {
             }
         }
         (seen, total)
+    }
+    fn filtered_days<const N: usize>(
+        &self,
+        start: NaiveDate,
+    ) -> [Vec<(&Show, &tv_time_core::Episode)>; N] {
+        let mut days = self.library.days::<N, _>(start, &Local);
+        let filter = self.calendar_filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            for day in &mut days {
+                day.retain(|(show, _)| show.name.to_lowercase().contains(&filter));
+            }
+        }
+        days
     }
     fn visible_shows(&self) -> Vec<&Show> {
         let now = Utc::now();
@@ -431,11 +448,13 @@ impl App {
             pending: false,
             request: 0,
             selection: None,
+            confirm_watch: false,
             confirming: false,
             limit: 60,
             window: Size::new(1280., 860.),
             month_picker: None,
             poster_limit: discover::PAGE_SIZE,
+            calendar_filter: String::new(),
             filter: String::new(),
             watch_filter: WatchFilter::All,
             season: None,
@@ -467,6 +486,7 @@ impl App {
         self.loading_posters.clear();
         self.pending = false;
         self.confirming = false;
+        self.confirm_watch = false;
         self.month_picker = None;
     }
 
@@ -520,7 +540,12 @@ impl App {
             Msg::DismissSettings => {
                 self.settings = None;
             }
-            Msg::ExpandShow => self.expanded_show = !self.expanded_show,
+            Msg::ExpandShow => {
+                self.confirm_watch = false;
+                self.expanded_show = !self.expanded_show;
+                self.confirming = false;
+                return operation::snap_to("episodes", operation::RelativeOffset::START);
+            }
             Msg::ShowSpecials(id, value) => {
                 self.commit(|l| {
                     if let Some(v) = value {
@@ -530,7 +555,12 @@ impl App {
                     }
                 });
             }
+            Msg::ConfirmWatch(v) => {
+                self.confirm_watch = v;
+                self.confirming = false;
+            }
             Msg::MarkSeason(id, season) | Msg::DownloadSeason(id, season) => {
+                self.confirm_watch = false;
                 let download = matches!(msg, Msg::DownloadSeason(..));
                 let now = Utc::now();
                 self.commit(|l| {
@@ -538,7 +568,7 @@ impl App {
                     if let Some(show) = l.shows.iter_mut().find(|s| s.id == id) {
                         for ep in &mut show.episodes {
                             if season.is_none_or(|n| n == ep.season)
-                                && (!ep.special || specials)
+                                && (!ep.special || specials || season == Some(0))
                                 && ep.airs.is_some_and(|t| t <= now)
                             {
                                 if download {
@@ -569,6 +599,13 @@ impl App {
             }
             Msg::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use keyboard::{Key, key::Named};
+                if self.services.finder.is_some() {
+                    return if key.as_ref() == Key::Named(Named::Escape) {
+                        self.service(integrations::Event::CloseFinder)
+                    } else {
+                        Task::none()
+                    };
+                }
                 if self.browse.menu && key.as_ref() == Key::Named(Named::Escape) {
                     return self.update(Msg::GenreMenu(false));
                 }
@@ -587,6 +624,7 @@ impl App {
                     Key::Named(Named::Escape) if self.page == Page::Media => {
                         Msg::Media(Box::new(media::Event::Back))
                     }
+                    Key::Named(Named::Escape) if self.confirm_watch => Msg::ConfirmWatch(false),
                     Key::Named(Named::Escape) if self.confirming => Msg::Confirm(false),
                     Key::Named(Named::Escape)
                         if self.day.is_some()
@@ -639,6 +677,13 @@ impl App {
                 self.watch_filter = WatchFilter::All;
                 return self.update(Msg::Filter(String::new()));
             }
+            Msg::CalendarFilter(value) => {
+                self.calendar_filter = value;
+                self.selection = None;
+                self.confirming = false;
+                self.month_picker = None;
+                return operation::snap_to("episodes", operation::RelativeOffset::START);
+            }
             Msg::Filter(value) => {
                 self.selection = None;
                 self.confirming = false;
@@ -668,6 +713,7 @@ impl App {
                 }
             }
             Msg::Season(s) => {
+                self.confirm_watch = false;
                 self.season = s;
                 self.limit = 60;
                 return Task::batch([
@@ -681,8 +727,12 @@ impl App {
             }
             Msg::MarkDay(day) => {
                 let now = Utc::now();
+                let filter = self.calendar_filter.trim().to_lowercase();
                 self.commit(|l| {
-                    for show in l.shows.iter_mut().filter(|s| !l.hidden.contains(&s.id)) {
+                    for show in l.shows.iter_mut().filter(|s| {
+                        !l.hidden.contains(&s.id)
+                            && (filter.is_empty() || s.name.to_lowercase().contains(&filter))
+                    }) {
                         let specials = l
                             .specials_by_show
                             .get(&show.id)
@@ -812,6 +862,7 @@ impl App {
                 self.page = Page::Schedule;
                 self.day = Some(date);
                 self.selection = None;
+                return operation::snap_to("episodes", operation::RelativeOffset::START);
             }
             Msg::Backlog => {
                 self.settings = None;
@@ -937,6 +988,12 @@ impl App {
                             if let Some(hit) = self.results.iter().flatten().find(|h| h.id == id) {
                                 self.genres
                                     .remember(id, hit.genres.clone(), self.store.as_ref());
+                            }
+                            if self.selection == Some(id) {
+                                return Task::batch([
+                                    self.cover(id, true),
+                                    self.metadata_event(metadata::Event::Details(id)),
+                                ]);
                             }
                             return self.update(Msg::Select(id));
                         }

@@ -59,14 +59,14 @@ impl App {
     pub fn media_view(&self) -> Ui<'_> {
         let p = self.colors();
         let state = &self.media;
-        let back = action(p, "Back", Event::Back, true, false);
+
         let context = state.episode.and_then(|(s, e)| {
             let show = self.library.show(s)?;
             let ep = show.episodes.iter().find(|ep| ep.id == e)?;
             Some((show, ep, state.prefs.as_ref()?))
         });
         let Some((show, ep, prefs)) = context else {
-            return container(column![text("Episode unavailable."), back].spacing(16))
+            return container(column![text("Episode unavailable.")].spacing(16))
                 .center(Fill)
                 .into();
         };
@@ -89,8 +89,7 @@ impl App {
                 text(title).size(28).font(STRONG)
             ]
             .spacing(4)
-            .width(Fill),
-            back
+            .width(Fill)
         ]
         .align_y(Center)
         .spacing(12);

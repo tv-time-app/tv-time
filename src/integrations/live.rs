@@ -9,12 +9,15 @@ const ISO: &str = "ubuntu-26.04-desktop-amd64.iso";
 const HASH: &str = "dafc8c076ca2f3ed376eeae7c76a0d6be2415c45";
 
 async fn dispatch(app: &mut App, event: Event) {
-    let mut task = app.service(event);
-    while let Some(mut stream) = into_stream(task) {
-        let Some(Action::Output(message)) = stream.next().await else {
-            break;
-        };
-        task = app.update(message);
+    let mut tasks = vec![app.service(event)];
+    while let Some(task) = tasks.pop() {
+        if let Some(mut stream) = into_stream(task) {
+            while let Some(action) = stream.next().await {
+                if let Action::Output(message) = action {
+                    tasks.push(app.update(message));
+                }
+            }
+        }
     }
     assert!(app.error.is_none(), "{:?}", app.error);
     assert!(
@@ -135,7 +138,12 @@ async fn private_index_to_payload() {
     let port = std::env::var("QA_PORT").unwrap().parse::<u16>().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::with_store(Store::at(temp.path().into()));
-    let _ = app.update(Msg::Go(Page::Transfers));
+    app.library.merge(Show {
+        id: 1,
+        name: "Private Fixture".into(),
+        episodes: vec![],
+    });
+    let _ = app.update(Msg::Select(1));
     let payload = b"private transfer fixture\n";
     let url = "http://127.0.0.1:8147/verified.txt";
     let mut torrent=format!("d8:announce27:http://127.0.0.1:1/announce4:infod6:lengthi{}e4:name12:verified.txt12:piece lengthi16384e6:pieces20:",payload.len()).into_bytes();
@@ -143,8 +151,8 @@ async fn private_index_to_payload() {
     torrent.extend(format!("7:privatei1ee8:url-list{}:{url}e", url.len()).bytes());
     let hash = Input::File(torrent.clone()).hash().unwrap();
     let mock = MockServer::start().await;
-    Mock::given(path("/api")).and(query_param("q","Private Fixture")).respond_with(
-        ResponseTemplate::new(200).set_body_string(r#"<rss><channel><item><title>Private Fixture</title><enclosure type="application/x-bittorrent" url="/fixture.torrent"/></item></channel></rss>"#)
+    Mock::given(path("/api")).and(query_param("q","Private Fixture Complete")).respond_with(
+        ResponseTemplate::new(200).set_body_string(r#"<rss><channel><item><title>Private Fixture Complete</title><enclosure type="application/x-bittorrent" url="/fixture.torrent"/></item></channel></rss>"#)
     ).expect(1).mount(&mock).await;
     Mock::given(path("/fixture.torrent"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(torrent))
@@ -155,21 +163,21 @@ async fn private_index_to_payload() {
     dispatch(&mut app, Event::Host(format!("http://127.0.0.1:{port}"))).await;
     dispatch(&mut app, Event::Run(Command::List)).await;
     assert!(app.services.connected);
-    dispatch(&mut app, Event::Indexer).await;
     dispatch(
         &mut app,
         Event::SourceEdit("url", format!("{}/api", mock.uri())),
     )
     .await;
-    dispatch(
-        &mut app,
-        Event::SourceEdit("term", "Private Fixture".into()),
-    )
-    .await;
-    dispatch(&mut app, Event::Search).await;
+    dispatch(&mut app, Event::Find(1, Scope::Show)).await;
+    assert!(app.services.finder.is_some());
+    assert_eq!(app.services.target, None);
     assert_eq!(app.services.results.len(), 1);
     let epoch = app.services.search_epoch;
+    dispatch(&mut app, Event::ChooseListing(epoch, 0)).await;
     dispatch(&mut app, Event::SelectResult(epoch, 0, Selection::Add)).await;
+    assert!(app.library.transfers.is_empty());
+    dispatch(&mut app, Event::CloseFinder).await;
+    assert_eq!(app.selection, Some(1));
     for _ in 0..45 {
         if app
             .services

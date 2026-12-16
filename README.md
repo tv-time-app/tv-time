@@ -6,10 +6,10 @@ A local TV calendar for macOS, Windows and Linux, written in Rust with Iced. The
 
 Install Rust through rustup. Run `cargo run --locked` from the app directory. The workspace pins its toolchain. Use `TV_TIME_DATA_DIR` for an isolated library. TV Time locks its data folder while open, stores a versioned JSON file there and saves changes atomically. Treat that directory and exported backups as private.
 
-- **Calendar** opens on the current month. Use Week or Month, Today, the arrows or the month picker. Select a date to see every episode. Hover over an episode for details or use its separate watched control. Settings → Calendar options includes the monthly unwatched list.
+- **Calendar** opens on the current month. Use Week or Month, Today, the arrows or the month picker. Filter shows with the search field on the left. The date card and its bulk watch action respect this filter. Select a date to see its episodes. Hover over an episode for details or use its separate watched control. Settings → Calendar options includes the monthly unwatched list.
 - **Library** shows the total saved show count. Search locally with Command-F or Ctrl-F. Cycle All shows → Unwatched → Watched with one button. A show counts as watched when all eligible aired episodes have been watched. Future episodes do not change that status. Sort and switch between posters and lists in Settings → Library & metadata.
 - **Discover** searches 320 ms after you pause typing. Press Enter to search immediately. Press Command-K or Ctrl-K to open it. Catalog data comes from TVmaze or Trakt. Original poster artwork loads on demand. A neutral placeholder remains when a poster cannot be loaded.
-- **Library and Discover** each have a genre filter next to search. Choose **All genres** to clear it. Scroll toward the bottom to load more available shows automatically.
+- **Library and Discover** have search on the left and a genre filter on the right. Hover over the toolbar icons for labels. Choose **All genres** to clear it. Scroll toward the bottom to load more available shows automatically.
 - **Settings** opens over the current screen. Choose Light, Dark or System, configure metadata refresh, change the interface language or adjust desktop alerts. Close with Escape or click outside. Local watch history and schedules work offline.
 
 ## Trakt and backups
@@ -22,7 +22,15 @@ Import previews legacy DuckieTV JSON with TVDB or Trakt identifiers. A Trakt-bas
 
 Automatic copies are off by default. Daily, weekly and monthly schedules write the first available snapshot of each local calendar period while the app is running. These copies remain under `Recovery/Scheduled` until removed.
 
+## Show card
+
+Open a show from a day or your library. Choose **All seasons** or a season, then confirm **Mark all watched** or **Mark season watched** to update aired episodes. Existing watched dates are preserved. Use the individual **Watched** and **Downloaded** controls to change one episode. Refresh keeps your season selection. **Details** holds the show description, specials, visibility, advanced actions and removal confirmation.
+
 ## Downloads
+
+Select the download arrow beside Refresh for a complete series or season pack. The arrow on an episode opens a search for just that episode. Opening the dialog searches the configured source. If no source is configured, select one or use **More options** for setup. Changing the source or scope runs a new search. Press Return after editing a query.
+
+Review the listing, choose a result and select **Save .torrent** or **Add to client**. The latter appears when connected. Search results depend on the source. Pack searches use the show name plus `Complete` or a season number such as `S02`. Check that the listing includes the episodes you want. Pack contents are not inferred from a title. Only individual episode jobs are linked to automatic completion tracking.
 
 Open **Settings → Downloads** to configure a client, then select **Open downloads**. You can also use the download action on an episode. Profiles include Transmission, qBittorrent, aria2, Deluge, rTorrent, µTorrent, BiglyBT, KTorrent, tTorrent and Tixati. Capabilities vary. Use HTTPS outside loopback. Save connection details in the operating system credential store. Linked jobs can mark episodes downloaded on completion. Queue controls act on the connected client.
 

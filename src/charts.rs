@@ -12,9 +12,10 @@ use scraper::{ElementRef, Html, Selector};
 #[derive(Default)]
 pub struct Charts {
     pub visible: bool,
-    loading: bool,
-    archive: Vec<Week>,
-    current: usize,
+    pub loading: bool,
+    pub filter: String,
+    pub archive: Vec<Week>,
+    pub current: usize,
     error: Option<String>,
 }
 #[derive(Clone, Debug)]
@@ -35,6 +36,7 @@ struct Movie {
 pub enum Event {
     Open,
     Back,
+    Filter(String),
     Older,
     Newer,
     Load,
@@ -192,6 +194,7 @@ impl App {
                 }
             }
             Back => s.visible = false,
+            Filter(query) => s.filter = query,
             Older => s.current = s.current.saturating_sub(1),
             Newer if s.current + 1 < s.archive.len() => s.current += 1,
             Movie(index, trailer) => {
@@ -238,18 +241,9 @@ impl App {
                     )
                 })
         };
-        let mut page = column![
-            row![
-                action("Back", Back, true),
-                text("Weekly movie chart").size(26),
-                space().width(Fill),
-                action("Refresh", Load, !s.loading)
-            ]
-            .align_y(Center)
+        let mut page = column![text(self.display.language.label("Weekly movie chart")).size(26)]
             .spacing(16)
-        ]
-        .spacing(16)
-        .max_width(860);
+            .max_width(860);
         if let Some(err) = &s.error {
             page = page.push(text(err).color(p.accent))
         }
@@ -288,15 +282,16 @@ impl App {
                     ))
                     .size(15)
                     .color(p.muted),
-                    space().width(Fill),
-                    action("Previous", Older, s.current > 0),
-                    action("Next", Newer, s.current + 1 < s.archive.len())
                 ]
                 .spacing(8)
                 .align_y(Center),
             );
             let mut items = column![].spacing(12);
+            let filter = s.filter.trim().to_lowercase();
             for (i, m) in w.entries.iter().enumerate() {
+                if !m.title.to_lowercase().contains(&filter) {
+                    continue;
+                }
                 items = items.push(
                     row![
                         text(format!("{:02}", m.rank)).width(30),

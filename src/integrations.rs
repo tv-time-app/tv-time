@@ -1,3 +1,5 @@
+mod finder;
+pub use finder::{Finder, Scope};
 #[cfg(test)]
 mod live;
 
@@ -11,6 +13,7 @@ use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub struct Services {
+    pub finder: Option<Finder>,
     pub client_id: String,
     pub token: Option<Session>,
     pub code: Option<String>,
@@ -64,6 +67,11 @@ pub enum Selection {
 
 #[derive(Clone)]
 pub enum Event {
+    Find(u64, Scope),
+    FindWith(sources::Engine),
+    ChooseListing(u64, usize),
+    CloseFinder,
+    AdvancedFinder,
     ClientId(String),
     Indexer,
     Engine(sources::Engine),
@@ -205,6 +213,10 @@ impl Services {
         Api::new(&self.client_id, self.token.clone())
     }
     fn reset_search(&mut self) {
+        if let Some(f) = self.finder.as_mut() {
+            f.selected = None;
+            f.adding = None;
+        }
         self.xem = Default::default();
         self.searching = false;
         self.search_epoch += 1;
@@ -252,13 +264,16 @@ impl Services {
         self.pending_removal = None;
     }
     pub fn browser_search(&self) -> Option<url::Url> {
-        if !self.failed_search || !self.show_source || self.searching || self.term.trim().is_empty()
+        if !self.failed_search
+            || (!self.show_source && self.finder.is_none())
+            || self.searching
+            || self.term.trim().is_empty()
         {
             return None;
         }
         // Rebuild from a known provider and the current user's search. Never
         // open URLs embedded in a response, an error or a Torznab config.
-        self.source.engine.browser_url(&self.term).ok()
+        self.active_engine().browser_url(&self.term).ok()
     }
 
     fn save_magnet(&mut self, magnet: String) -> Task<Msg> {
@@ -292,7 +307,8 @@ impl Services {
         self.searching = true;
         self.search_epoch += 1;
         let epoch = self.search_epoch;
-        let source = self.source.clone();
+        let mut source = self.source.clone();
+        source.engine = self.active_engine();
         let file = matches!(selection, Selection::Save);
         if !matches!(selection, Selection::Automatic(..)) {
             self.search_note = "Checking transfer…".into()
@@ -352,7 +368,11 @@ impl App {
         match self.try_service(event) {
             Ok(t) => t,
             Err(e) => {
-                self.error = Some(e);
+                if self.services.finder.is_some() {
+                    self.services.search_note = e;
+                } else {
+                    self.error = Some(e);
+                }
                 Task::none()
             }
         }
@@ -588,11 +608,53 @@ impl App {
                     }
                 });
             }
+            Find(id, scope) => {
+                s.begin_finder(&self.library, id, scope)?;
+                self.confirm_watch = false;
+                self.confirming = false;
+                self.browse.menu = false;
+                return Ok(Task::batch([
+                    self.run_finder_search(),
+                    operation::focus("finder-input"),
+                ]));
+            }
+            FindWith(engine) if s.finder.is_some() => {
+                s.reset_search();
+                if let Some(f) = &mut s.finder {
+                    f.engine = engine;
+                }
+                return Ok(self.run_finder_search());
+            }
+            ChooseListing(epoch, index)
+                if s.search_epoch == epoch && index < s.results.len() && !s.searching =>
+            {
+                if let Some(f) = &mut s.finder {
+                    f.selected = Some(index);
+                    s.share_hash = None;
+                }
+            }
+            CloseFinder => s.close_finder(),
+            AdvancedFinder if s.finder.is_some() => {
+                let target = s.target;
+                let query = s.term.clone();
+                s.close_finder();
+                let task = if let Some((show, episode)) = target {
+                    self.service(Link(show, episode))
+                } else {
+                    self.update(Msg::Go(Page::Transfers))
+                };
+                self.services.show_source = true;
+                self.services.term = query;
+                return Ok(task);
+            }
             Indexer => {
                 s.show_source = !s.show_source;
                 s.reset_search();
             }
-            OpenSearch(epoch) if s.search_epoch == epoch && self.page == Page::Transfers => {
+            OpenSearch(epoch)
+                if s.search_epoch == epoch
+                    && (self.page == Page::Transfers || s.finder.is_some()) =>
+            {
                 if let Some(url) = s.browser_search() {
                     open::that_detached(url.as_str()).map_err(|_| "Could not open the browser.")?;
                 }
@@ -608,9 +670,9 @@ impl App {
             ConfirmHash(epoch, index, allow)
                 if s.search_epoch == epoch
                     && s.share_hash == Some(index)
-                    && s.show_source
+                    && (s.show_source || s.finder.is_some())
                     && !s.searching
-                    && self.page == Page::Transfers =>
+                    && (self.page == Page::Transfers || s.finder.is_some()) =>
             {
                 s.share_hash = None;
                 if allow
@@ -695,7 +757,8 @@ impl App {
             Auto | Search if !s.searching && !s.job_pending => {
                 let mut auto = None;
                 let query = if matches!(event, Auto) {
-                    if s.automatic.is_empty()
+                    if s.finder.is_some()
+                        || s.automatic.is_empty()
                         || !s.connected
                         || s.target.is_some()
                         || (s.show_source || !s.magnet.trim().is_empty())
@@ -731,7 +794,11 @@ impl App {
                 } else {
                     s.search_epoch += 1;
                 }
-                let source = s.source.for_target(auto.or(s.target))?;
+                let mut source = s.source.for_target(
+                    auto.or(s.target)
+                        .or_else(|| s.finder.as_ref().map(|f| (f.show, 0))),
+                )?;
+                source.engine = s.active_engine();
                 s.searching = true;
                 let epoch = s.search_epoch;
                 return Ok(Task::perform(
@@ -792,6 +859,7 @@ impl App {
                 if epoch == s.search_epoch
                     && !s.searching
                     && !s.job_pending
+                    && s.finder.as_ref().is_none_or(|f| f.selected == Some(index))
                     && (matches!(selection, Selection::Save)
                         || s.connected && matches!(selection, Selection::Add)) =>
             {
@@ -810,7 +878,7 @@ impl App {
                         if matches!(selection, Selection::Automatic(..)) {
                             s.auto_note = reason
                         } else {
-                            s.failed_search = s.show_source;
+                            s.failed_search = s.show_source || s.finder.is_some();
                             s.search_note = reason
                         }
                         return Ok(Task::none());
@@ -1066,7 +1134,19 @@ impl App {
                     s.pending_magnet = Some(s.magnet.clone());
                 }
                 let cmd = match cmd {
-                    Command::Add(input) => s.add_command(input, s.target.map(|t| t.0))?,
+                    Command::Add(input) => {
+                        let cmd = s.add_command(
+                            input,
+                            s.target
+                                .map(|t| t.0)
+                                .or_else(|| s.finder.as_ref().map(|f| f.show)),
+                        )?;
+                        if let Some(f) = &mut s.finder {
+                            f.adding = Some(s.search_epoch);
+                            s.search_note = "Adding to client…".into();
+                        }
+                        cmd
+                    }
                     other => other,
                 };
                 return Ok(s.run(cmd, link));
@@ -1076,6 +1156,14 @@ impl App {
                 let pending_magnet = s.pending_magnet.take();
                 let pending_removal = s.pending_removal.take();
                 let auto_due = std::mem::take(&mut s.auto_due);
+                if let Some(f) = &mut s.finder
+                    && f.adding.take() == Some(s.search_epoch)
+                {
+                    s.search_note = match &result {
+                        Ok(_) => "Added to client.".into(),
+                        Err(e) => e.clone(),
+                    };
+                }
                 let jobs = match result {
                     Ok(j) => j,
                     Err(e) => {
@@ -1200,12 +1288,15 @@ mod tests {
 
     // Drive the same Iced tasks that run in the desktop event loop.
     async fn drive(app: &mut App, event: Event) {
-        let mut task = app.service(event);
-        while let Some(mut stream) = into_stream(task) {
-            let Some(Action::Output(message)) = stream.next().await else {
-                break;
-            };
-            task = app.update(message);
+        let mut tasks = vec![app.service(event)];
+        while let Some(task) = tasks.pop() {
+            if let Some(mut stream) = into_stream(task) {
+                while let Some(action) = stream.next().await {
+                    if let Action::Output(message) = action {
+                        tasks.push(app.update(message));
+                    }
+                }
+            }
         }
         assert!(app.error.is_none());
         assert!(app.services.job_error.is_empty());
@@ -1460,8 +1551,8 @@ mod tests {
         )
         .await;
         drive(&mut app, Event::SourceEdit("key", "test".into())).await;
-        drive(&mut app, Event::Link(2, 33)).await;
-        drive(&mut app, Event::Search).await;
+        drive(&mut app, Event::Find(2, Scope::Episode(33))).await;
+        assert!(app.services.finder.is_some());
         assert_eq!(app.services.results.len(), 1);
         assert!(
             !server
@@ -1487,6 +1578,9 @@ mod tests {
         assert!(save_torrent(&file.with_extension("txt"), &downloaded).is_err());
         assert!(!added.load(Ordering::SeqCst));
         let epoch = app.services.search_epoch;
+        drive(&mut app, Event::SelectResult(epoch, 0, Selection::Add)).await;
+        assert!(!added.load(Ordering::SeqCst));
+        drive(&mut app, Event::ChooseListing(epoch, 0)).await;
         drive(&mut app, Event::SelectResult(epoch, 0, Selection::Add)).await;
         assert!(added.load(Ordering::SeqCst));
         assert!(app.library.shows[0].episodes[0].marks.downloaded);
