@@ -146,6 +146,25 @@ impl std::fmt::Debug for Event {
     }
 }
 
+#[test]
+fn downloader_handoff_validates_files_and_preserves_magnet_hash() {
+    let bytes =
+        b"d4:infod6:lengthi1e4:name4:test12:piece lengthi1e6:pieces20:01234567890123456789ee"
+            .to_vec();
+    let hash = Input::File(bytes.clone()).hash().unwrap();
+    let uri = handoff(Input::File(bytes.clone()), true).unwrap();
+    assert_eq!(uri.to_str().unwrap(), format!("magnet:?xt=urn:btih:{hash}"));
+    assert_eq!(
+        handoff(Input::Magnet(uri.clone().into_string().unwrap()), false).unwrap(),
+        uri
+    );
+    let dest = PathBuf::from(handoff(Input::File(bytes.clone()), false).unwrap());
+    assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    assert_eq!(dest.extension().unwrap(), "torrent");
+    std::fs::remove_file(dest).unwrap();
+    assert!(handoff(Input::Magnet("https://example.org".into()), false).is_err());
+}
+
 fn handoff(input: Input, magnet_only: bool) -> Outcome<std::ffi::OsString> {
     use std::io::Write;
     let hash = input.hash()?;

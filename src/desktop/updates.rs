@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 pub(super) const ENDPOINT: &str = "https://api.github.com/repositories/1499400851/releases/latest";
 pub(super) fn releases() -> String {
-    let owner = option_env!("TV_TIME_GITHUB_OWNER").unwrap_or("7kylor");
+    let owner = option_env!("TV_TIME_GITHUB_OWNER").unwrap_or("tv-time-app");
     format!("https://github.com/{owner}/tv-time/releases/latest")
 }
 const UNPUBLISHED: &str = "No public stable release is available yet.";
