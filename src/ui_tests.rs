@@ -1,10 +1,23 @@
 use super::*;
-use chrono::TimeZone;
 use airlume_core::Episode;
+use chrono::TimeZone;
 use iced_test::Simulator;
 
 fn render(app: &App) -> Simulator<'_, Msg> {
-    Simulator::with_size(Default::default(), app.window, app.view())
+    Simulator::with_size(
+        iced::Settings {
+            default_font: view::BODY,
+            fonts: vec![
+                view::GEIST.into(),
+                view::GEIST_BOLD.into(),
+                view::GEIST_SEMIBOLD.into(),
+                view::MONO_FONT.into(),
+            ],
+            ..Default::default()
+        },
+        app.window,
+        app.view(),
+    )
 }
 fn click(app: &mut App, label: &str) {
     let mut sim = render(app);
@@ -108,4 +121,88 @@ fn month_picker_and_poster_fallback() {
     click(&mut app, "Remove");
     click(&mut app, "Cancel");
     assert!(app.library.show(1).is_some() && !app.confirming);
+}
+
+#[test]
+fn desktop_navigation() {
+    let (_dir, mut app) = fixture();
+    app.window = Size::new(1280., 860.);
+    // A fixed collection exercises the same composition as the design file.
+    app.library.shows.clear();
+    for (id, (name, dates)) in [
+        ("Northbound", vec![4, 11, 12, 16, 19, 25]),
+        ("Blue Harbor", vec![1, 7, 12, 15, 19, 23, 26, 29]),
+        ("Glass Houses", vec![2, 7, 12, 18, 26]),
+        ("The Workshop", vec![6, 13, 20, 27]),
+        ("Outpost", vec![4, 9, 16, 22, 25]),
+        ("Cirrus", vec![10, 18, 24, 30]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let episodes = dates
+            .into_iter()
+            .enumerate()
+            .map(|(n, day)| {
+                let at = Local
+                    .with_ymd_and_hms(2026, 5, day, 18 + id as u32, 0, 0)
+                    .unwrap()
+                    .to_utc();
+                Episode {
+                    id: n as u64 + 1,
+                    season: 1,
+                    number: Some(n as u32 + 1),
+                    title: format!("Chapter {}", n + 1),
+                    airs: Some(at),
+                    special: false,
+                    marks: airlume_core::Marks {
+                        watched_at: (day < 12).then_some(at),
+                        downloaded: day < 12,
+                    },
+                }
+            })
+            .collect();
+        app.library.merge(Show {
+            id: id as u64,
+            name: name.into(),
+            episodes,
+        });
+    }
+    assert_eq!(
+        app.library
+            .shows
+            .iter()
+            .map(|s| s.episodes.len())
+            .sum::<usize>(),
+        32
+    );
+    snapshot(&app, "calendar");
+    click(&mut app, "Library");
+    snapshot(&app, "library");
+    click(&mut app, "Downloads");
+    snapshot(&app, "downloads");
+    assert_eq!(app.page, Page::Transfers);
+    click(&mut app, "Search indexer");
+    assert!(app.services.show_source);
+    snapshot(&app, "indexer");
+    click(&mut app, "Done");
+    let _ = app.update(Msg::Go(Page::Connections));
+    app.services.client_id.clear();
+    snapshot(&app, "sync");
+    click(&mut app, "Done");
+    click(&mut app, "Unwatched");
+    assert!(app.backlog);
+    snapshot(&app, "unwatched");
+    click(&mut app, "Calendar");
+    assert!(!app.backlog);
+    app.library.shows.clear();
+    snapshot(&app, "empty");
+    click(&mut app, "Library");
+    snapshot(&app, "first-run");
+    click(&mut app, "Sync & backups");
+    assert_eq!(app.page, Page::Connections);
+    let _ = app.update(Msg::Go(Page::Settings));
+    snapshot(&app, "settings");
+    click(&mut app, "Close");
+    assert_eq!(app.page, Page::Schedule);
 }

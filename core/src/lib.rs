@@ -1,6 +1,7 @@
-//! Local calendar rules. All IDs currently belong to TVmaze.
+//! Local calendar rules. Trakt series use a reserved key range.
 use chrono::{DateTime, Datelike, Days, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marks {
@@ -64,6 +65,16 @@ pub struct Show {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Library {
     pub shows: Vec<Show>,
+    #[serde(default)]
+    pub tvdb: BTreeMap<u64, u64>,
+    #[serde(default)]
+    pub artwork: BTreeMap<u64, (String, String)>,
+    #[serde(default)]
+    pub hidden: BTreeSet<u64>,
+    #[serde(default)]
+    pub transfers: BTreeMap<String, (u64, u64)>,
+    #[serde(default)]
+    pub aliases: BTreeMap<u64, String>,
     pub paired: bool,
     pub specials: bool,
     #[serde(default)]
@@ -76,6 +87,11 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             shows: vec![],
+            tvdb: Default::default(),
+            artwork: Default::default(),
+            hidden: Default::default(),
+            transfers: Default::default(),
+            aliases: Default::default(),
             paired: true,
             specials: true,
             monday_first: false,
@@ -130,12 +146,27 @@ impl Library {
         zone: &T,
     ) -> [Vec<(&Show, &Episode)>; N] {
         let mut days: [Vec<_>; N] = std::array::from_fn(|_| Vec::new());
+        // Discard distant UTC dates before computing a local offset for every episode.
+        let lower = (start - Days::new(1))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let upper = (start + Days::new(N as u64 + 1))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
         for show in &self.shows {
+            if self.hidden.contains(&show.id) {
+                continue;
+            }
             for ep in &show.episodes {
                 if ep.special && !self.specials {
                     continue;
                 }
                 let Some(instant) = ep.airs else { continue };
+                if instant < lower || instant >= upper {
+                    continue;
+                }
                 let offset = (instant.with_timezone(zone).date_naive() - start).num_days();
                 if (0..N as i64).contains(&offset) {
                     days[offset as usize].push((show, ep));

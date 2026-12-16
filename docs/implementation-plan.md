@@ -46,7 +46,7 @@ The legacy tests focus on calendar loading, favorites, search and Trakt. Preserv
 
 ## Interface
 
-Preserve the [original calendar structure](https://github.com/SchizoDuckie/DuckieTV/blob/gh-pages/img/screenshots/full/calendar.jpg). Open on a full-window six-row month with a compact left toolbar, centered month selector and lower-right dates. Keep the selected day, show or settings in a right drawer. Use a dark scrim over optional artwork, visible action labels in the drawer and a gold highlight for today. Keep poster grids for favorites and discovery. Let people switch week start, jump between months, filter locally, narrow a series to one season and reach every entry on crowded dates.
+Use the [Afterglow desktop system](afterglow.md) for the six-row month, poster library and right inspector. Keep the calendar on the left when opening an episode. A top navigation capsule and an illustrated upcoming panel replace the earlier toolbar and background. Keep month jumping, filtered library search, season selection and full lists for crowded days.
 
 A failed search must never hide saved shows. Distinguish an empty week from an empty library and from a failed refresh. Keep changes reversible, give destructive actions an explicit second step and never communicate state by color alone. Test at minimum supported size, high DPI and with keyboard navigation. Add artwork as optional decoration after the underlying workflows are usable.
 
@@ -66,3 +66,10 @@ A failed search must never hide saved shows. Distinguish an empty week from an e
 Run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` on every change. Validate workflow syntax with actionlint. Test online discovery explicitly outside CI. Keep a record of live provider and OS coverage distinct from mocks.
 
 Before public stable distribution, verify signing identities, provider registrations, redistribution terms for optional feeds, and which legacy clients still have a testable API. Track unsupported integrations in the release notes. An adapter counts as supported only after an end-to-end test.
+
+## Preview 0.2 status
+
+- The Rust desktop app implements local tracking, calendar navigation, a monthly unwatched list, search, artwork caching, library filtering, season selection, visibility, and watched and downloaded controls. It uses an atomic JSON store with an exclusive lock.
+- Trakt device authorization, additive history and collection review, native export and recovery, optional scheduled copies and migration from both legacy ID schemes are implemented. Uploads use mock coverage. Live verification was read-only for the account's viewing history.
+- Transmission, qBittorrent, aria2 and Deluge were exercised with a private local fixture. Torznab filtering and per-session automation use simulated service tests. Real external indexers and peer transfers have not been verified.
+- Remaining work includes week view, persistent scheduled metadata refresh, full translation and subtitle support, player integration, notifications and tray support, additional client adapters, richer numbering and source rules, conflict-aware deletion sync and cross-platform release validation.

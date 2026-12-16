@@ -1,0 +1,212 @@
+//! On-demand cover art. A library import never downloads every image.
+use crate::{migration::TRAKT_BASE, provider};
+use reqwest::Client;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::{sync::Mutex, time::Instant};
+
+const TVMAZE: &str = "https://api.tvmaze.com";
+
+// Reserve some TVmaze capacity for interactive searches and episode updates.
+// TVDB lookup includes a redirect, so it costs two API calls.
+async fn pace(calls: u64, backdrop: bool) {
+    // Let a newly opened detail pane get through ahead of a whole gallery.
+    // Both queues still observe the same per-client request budget.
+    static GALLERY: Mutex<()> = Mutex::const_new(());
+    let _slot = if backdrop {
+        None
+    } else {
+        Some(GALLERY.lock().await)
+    };
+    static NEXT: Mutex<Option<Instant>> = Mutex::const_new(None);
+    let mut next = NEXT.lock().await;
+    if let Some(at) = *next {
+        tokio::time::sleep_until(at).await;
+    }
+    *next = Some(Instant::now() + Duration::from_millis(650 * calls));
+}
+
+async fn resolve(
+    client: &Client,
+    base: &str,
+    id: u64,
+    tvdb: Option<u64>,
+    backdrop: bool,
+) -> Option<(Option<String>, Option<String>)> {
+    let (maze_id, poster) = if id >= TRAKT_BASE {
+        let tvdb = tvdb.filter(|&v| v > 0 && v < TRAKT_BASE)?;
+        pace(2, backdrop).await;
+        let item: provider::Hit = provider::fetch(
+            client
+                .get(format!("{base}/lookup/shows"))
+                .query(&[("thetvdb", tvdb)]),
+        )
+        .await
+        .ok()?;
+        if item.tvdb() != Some(tvdb) {
+            return None;
+        }
+        (item.id, item.poster())
+    } else {
+        (id, None)
+    };
+    if !backdrop && poster.is_some() {
+        return Some((poster, None));
+    }
+    pace(1, backdrop).await;
+    let (fallback, background) = provider::art_sources(client, base, maze_id).await;
+    Some((poster.or(fallback), background))
+}
+
+fn write_image(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(&bytes)?;
+    tmp.persist_noclobber(path)?;
+    Ok(())
+}
+
+async fn cache(client: &Client, path: &Path, url: Option<String>) -> bool {
+    let Some(url) = url.filter(|_| !path.is_file()) else {
+        return false;
+    };
+    let Some(bytes) = provider::picture(client.clone(), url).await else {
+        return false;
+    };
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || write_image(&path, bytes).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+/// Returns true if the view can display new artwork. A missing TVDB mapping,
+/// an offline catalog or missing art should leave existing files untouched.
+pub async fn load(
+    client: Client,
+    dir: PathBuf,
+    id: u64,
+    tvdb: Option<u64>,
+    sources: Option<(String, String)>,
+    backdrop: bool,
+) -> bool {
+    let poster = dir.join(format!("poster-{id}.jpg"));
+    let background = dir.join(format!("backdrop-{id}.jpg"));
+    let complete = || poster.is_file() && (!backdrop || background.is_file());
+    if complete() {
+        return false;
+    }
+
+    // Coalesce repeated requests from navigation, filters and the detail pane.
+    static LANES: [Mutex<()>; 256] = [const { Mutex::const_new(()) }; 256];
+    let _guard = LANES[id as usize % LANES.len()].lock().await;
+    if complete() {
+        return false;
+    }
+    let mut changed = false;
+    if let Some((cover, scene)) = sources {
+        changed |= cache(&client, &poster, Some(cover)).await;
+        if backdrop {
+            changed |= cache(&client, &background, Some(scene)).await;
+        }
+    }
+    if !complete()
+        && let Some((cover, scene)) =
+            resolve(&client, TVMAZE, id, tvdb, backdrop && !background.is_file()).await
+    {
+        changed |= cache(&client, &poster, cover).await;
+        if backdrop {
+            changed |= cache(&client, &background, scene).await;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{path, query_param},
+    };
+
+    #[tokio::test]
+    async fn tvdb_match_reuses_primary_poster_and_lazily_resolves_backdrop() {
+        let server = MockServer::start().await;
+        let client = provider::client().unwrap();
+        let base = server.uri();
+        Mock::given(path("/lookup/shows"))
+            .and(query_param("thetvdb", "200"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":300, "name":"Tides", "externals":{"thetvdb":200},
+                "image":{"medium":"poster"}
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(path("/shows/300/images"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "type":"background", "resolutions":{"original":{"url":"backdrop"}}
+            }])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            resolve(&client, &base, TRAKT_BASE + 100, Some(200), false).await,
+            Some((Some("poster".into()), None))
+        );
+        assert_eq!(
+            resolve(&client, &base, TRAKT_BASE + 100, Some(200), true).await,
+            Some((Some("poster".into()), Some("backdrop".into())))
+        );
+        assert_eq!(
+            resolve(&client, &base, TRAKT_BASE + 100, None, true).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn cache_is_atomic_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let poster = dir.path().join("poster-100.jpg");
+        write_image(&poster, vec![1, 2, 3]).unwrap();
+        assert!(write_image(&poster, vec![4]).is_err());
+        assert!(
+            !load(
+                provider::client().unwrap(),
+                dir.path().to_owned(),
+                100,
+                None,
+                None,
+                false
+            )
+            .await
+        );
+        assert_eq!(std::fs::read(&poster).unwrap(), vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    #[ignore = "Live TVmaze catalog artwork test, synthetic IDs and temporary cache."]
+    async fn live_artwork_from_tvdb() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = TRAKT_BASE + 1039;
+        let request = || {
+            load(
+                provider::client().unwrap(),
+                dir.path().to_owned(),
+                id,
+                Some(79257),
+                None,
+                true,
+            )
+        };
+        assert!(request().await);
+        for kind in ["poster", "backdrop"] {
+            let path = dir.path().join(format!("{kind}-{id}.jpg"));
+            assert!(image::open(path).is_ok());
+        }
+        assert!(!request().await);
+    }
+}

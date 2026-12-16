@@ -1,122 +1,251 @@
+mod connections;
+mod gallery;
+mod schedule;
 use super::*;
-use chrono::Days;
+use crate::integrations::{Event as Service, msg};
 use airlume_core::Episode;
+use chrono::Days;
 use iced::{
     Alignment::Center,
     Color, ContentFit, Element, Fill, Font, Theme, color, font,
     widget::{column, *},
 };
 type Ui<'a> = Element<'a, Msg>;
-const WHITE: Color = Color::WHITE;
-const MUTED: Color = color!(0xb3b9c1);
-const GOLD: Color = color!(0xffce60);
-const RAIL: Color = color!(0x0e1016);
-const SURFACE: Color = color!(0x191c23);
-const CONTROL: Color = color!(0x30363e);
-const GREEN: Color = color!(0x326946);
-const CLEAR: Color = Color::TRANSPARENT;
-const BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::with_name(if cfg!(target_os = "macos") {
-        "Avenir Next"
-    } else if cfg!(target_os = "windows") {
-        "Segoe UI"
-    } else {
-        "DejaVu Sans"
-    })
-};
+pub const GEIST: &[u8] = include_bytes!("../assets/Geist-Regular.ttf");
+pub const GEIST_BOLD: &[u8] = include_bytes!("../assets/Geist-Bold.ttf");
+pub const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/Geist-SemiBold.ttf");
+pub const MONO_FONT: &[u8] = include_bytes!("../assets/GeistMono-Regular.ttf");
+pub const BODY: Font = Font::with_name("Geist");
+const MONO: Font = Font::with_name("Geist Mono");
 const DISPLAY: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::with_name(if cfg!(target_os = "macos") {
-        "Avenir Next Condensed"
-    } else if cfg!(target_os = "windows") {
-        "Bahnschrift"
-    } else {
-        "DejaVu Sans Condensed"
-    })
+    weight: font::Weight::Bold,
+    ..BODY
 };
-
+const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..BODY
+};
+const INK: Color = color!(0x1a1817);
+const MUTED: Color = color!(0x6b655f);
+const ACCENT: Color = color!(0xbc4a29);
+const FIRE: Color = color!(0xc74319);
+const PAPER: Color = color!(0xf4f2ee);
+const CARD: Color = Color::WHITE;
+const CONTROL: Color = color!(0xeae7e2);
+const LAGOON: Color = color!(0x246a5a);
+const CLEAR: Color = Color::TRANSPARENT;
 pub fn theme(_: &App) -> Theme {
     Theme::custom(
-        "Cinema",
+        "Afterglow",
         iced::theme::Palette {
-            background: RAIL,
-            text: WHITE,
-            primary: GOLD,
-            success: GREEN,
-            danger: color!(0xb73942),
-            warning: GOLD,
+            background: PAPER,
+            text: INK,
+            primary: INK,
+            success: LAGOON,
+            danger: FIRE,
+            warning: ACCENT,
         },
     )
+}
+fn menu_style() -> pick_list::Style {
+    pick_list::Style {
+        background: CONTROL.into(),
+        border: iced::border::rounded(14),
+        text_color: INK,
+        placeholder_color: MUTED,
+        handle_color: MUTED,
+    }
+}
+fn scroll_area<'a>(body: impl Into<Ui<'a>>) -> Scrollable<'a, Msg> {
+    scrollable(body)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(9).scroller_width(5),
+        ))
+        .style(|theme, state| {
+            let opacity = if matches!(state, scrollable::Status::Active { .. }) {
+                0.18
+            } else {
+                0.50
+            };
+            let mut style = scrollable::default(theme, state);
+            style.vertical_rail.background = None;
+            style.vertical_rail.scroller.background = INK.scale_alpha(opacity).into();
+            style.vertical_rail.scroller.border = iced::border::rounded(5);
+            style
+        })
 }
 fn bg(c: Color) -> container::Style {
     container::Style::default().background(c)
 }
 fn paint(base: Color, fg: Color, s: button::Status) -> button::Style {
     let (base, fg) = match s {
-        button::Status::Hovered | button::Status::Pressed => (GOLD, RAIL),
+        button::Status::Pressed => (INK, CARD),
+        button::Status::Hovered if base == FIRE || base == LAGOON || base == ACCENT => (INK, CARD),
+        button::Status::Hovered if base == CONTROL => (color!(0xddd9d2), INK),
+        button::Status::Hovered => (CONTROL, INK),
         button::Status::Disabled => (CONTROL, MUTED),
+        _ if base == FIRE || base == LAGOON || base == ACCENT => (base, CARD),
         _ => (base, fg),
     };
     button::Style {
         text_color: fg,
-        border: iced::border::rounded(7),
+        border: iced::border::rounded(99),
         ..Default::default()
     }
     .with_background(base)
 }
 fn action<'a>(label: &str, msg: Option<Msg>, base: Color, fg: Color) -> Button<'a, Msg> {
-    button(text(label.to_owned()).size(14))
-        .padding([8, 12])
-        .on_press_maybe(msg)
-        .style(move |_, s| paint(base, fg, s))
+    button(
+        text(label.to_owned())
+            .font(SEMIBOLD)
+            .size(14)
+            .align_x(Center),
+    )
+    .padding([10, 15])
+    .on_press_maybe(msg)
+    .style(move |_, s| paint(base, fg, s))
 }
 fn ghost<'a>(label: &str, msg: Msg) -> Button<'a, Msg> {
-    action(label, Some(msg), CLEAR, WHITE)
+    action(label, Some(msg), CLEAR, INK)
 }
 fn title<'a>(value: &str) -> Text<'a> {
-    text(value.to_owned()).font(BOLD).size(22)
+    text(value.to_owned()).font(DISPLAY).size(32)
 }
 fn note<'a>(value: impl Into<String>) -> Text<'a> {
-    text(value.into()).size(13).color(MUTED)
+    text(value.into()).size(14).color(MUTED)
+}
+fn meta<'a>(value: impl Into<String>) -> Text<'a> {
+    text(value.into()).size(12).color(MUTED).font(MONO)
 }
 fn icon<'a>(path: &str, hue: &str) -> Ui<'a> {
     let markup = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="{hue}" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{path}"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="{hue}" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{path}"/></svg>"#
     );
     svg(svg::Handle::from_memory(markup.into_bytes()))
-        .width(22)
-        .height(22)
+        .width(18)
+        .height(18)
         .into()
 }
 fn tool<'a>(label: &'static str, path: &str, msg: Msg, active: bool) -> Ui<'a> {
-    let graphic = icon(path, if active { "#ffd152" } else { "#ffffff" });
-    let hit = button(container(graphic).center(42))
+    let hit = button(container(icon(path, "#1a1817")).center(40))
         .padding(0)
         .on_press(msg)
         .style(move |_, s| {
-            button::Style {
-                border: iced::border::rounded(12),
-                ..Default::default()
-            }
-            .with_background(if active || s == button::Status::Hovered {
-                CONTROL
-            } else {
-                CLEAR
-            })
+            paint(
+                if active { CONTROL } else { CARD },
+                INK,
+                if s == button::Status::Pressed {
+                    button::Status::Hovered
+                } else {
+                    s
+                },
+            )
         });
     tooltip(
         hit,
-        container(text(label).size(14))
+        container(text(label).size(13))
             .padding(8)
-            .style(|_| bg(RAIL)),
-        tooltip::Position::Right,
+            .style(|_| bg(CARD).border(iced::border::rounded(10))),
+        tooltip::Position::Bottom,
     )
     .gap(6)
     .into()
 }
-
+const DL: &str = "M12 3V15M7 10L12 15L17 10M4 16V20H20V16";
 impl App {
+    fn toolbar(&self) -> Ui<'_> {
+        let small = self.window.width < 980.;
+        let mut brand = row![
+            svg(svg::Handle::from_memory(
+                include_bytes!("../assets/mark.svg").as_slice()
+            ))
+            .width(31)
+            .height(31)
+        ]
+        .spacing(8)
+        .align_y(Center);
+        if !small {
+            brand = brand.push(text("Airlume").size(25).font(DISPLAY))
+        }
+        let logo = button(brand)
+            .padding(0)
+            .on_press(Msg::MonthHome)
+            .style(|_, _| paint(CLEAR, INK, button::Status::Active));
+        let nav = |label: &'static str, path: &str, active, go| {
+            let mut inside = row![].align_y(Center).spacing(7);
+            if !small {
+                inside = inside.push(icon(path, if active { "#1a1817" } else { "#6b655f" }))
+            }
+            button(inside.push(text(label).font(SEMIBOLD).size(14)))
+                .on_press(go)
+                .padding([10, if small { 11 } else { 15 }])
+                .style(move |_, s| {
+                    paint(
+                        if active { CONTROL } else { CLEAR },
+                        if active { INK } else { MUTED },
+                        s,
+                    )
+                })
+        };
+        let tabs = row![
+            nav(
+                "Calendar",
+                "M3 6Q3 4 5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19ZM3 10H21M8 2V6M16 2V6M8 14H8.2M12 14H12.2M16 14H16.2M8 17H8.2M12 17H12.2",
+                self.page == Page::Schedule && !self.backlog,
+                Msg::Go(Page::Schedule)
+            ),
+            nav(
+                "Library",
+                "M4 3V21M9 3V21M14 7V21M16 3L21 20",
+                self.page == Page::Library,
+                Msg::Go(Page::Library)
+            ),
+            nav(
+                "Unwatched",
+                "M22 12A10 10 0 1 1 12 2A10 10 0 0 1 22 12M8 12L11 15L16 9",
+                self.backlog,
+                Msg::Backlog
+            ),
+            nav(
+                "Downloads",
+                DL,
+                self.page == Page::Transfers,
+                Msg::Go(Page::Transfers)
+            )
+        ];
+        let tools = row![
+            tool(
+                "Discover",
+                "M18 10A8 8 0 1 0 2 10A8 8 0 0 0 18 10M16 16L22 22",
+                Msg::Go(Page::Discover),
+                self.page == Page::Discover
+            ),
+            tool(
+                "Sync & backups",
+                "M4 10A8 8 0 0 1 18 6L20 9M20 4V9H15M20 14A8 8 0 0 1 6 18L4 15M4 20V15H9",
+                Msg::Go(Page::Connections),
+                self.page == Page::Connections
+            ),
+            tool(
+                "Settings",
+                "M3 6H21M3 12H21M3 18H21M8 4V8M16 10V14M10 16V20",
+                Msg::Go(Page::Settings),
+                self.page == Page::Settings
+            )
+        ]
+        .spacing(8);
+        row![
+            container(logo).width(Fill),
+            container(tabs)
+                .padding(4)
+                .style(|_| bg(CARD).border(iced::border::rounded(30))),
+            container(tools).align_right(Fill)
+        ]
+        .padding([0, if small { 20 } else { 32 }])
+        .height(72)
+        .align_y(Center)
+        .into()
+    }
     pub fn view(&self) -> Ui<'_> {
         if self.store.is_none() {
             return container(
@@ -130,61 +259,14 @@ impl App {
             .center(Fill)
             .into();
         }
-        let rail = column![
-            tool(
-                "Today",
-                "M4 13C1 20 12 23 18 17L21 12H16C18 9 17 4 13 4Q9 4 8 8L3 9L8 11L9 14ZM12 7H12.3",
-                Msg::MonthHome,
-                false
-            ),
-            space().height(12),
-            tool(
-                "Calendar",
-                "M3 6H21V21H3ZM3 10H21M8 3V8M16 3V8M8 14H9M14 14H15M8 17H9",
-                Msg::Go(Page::Schedule),
-                self.page == Page::Schedule && !self.backlog
-            ),
-            tool(
-                "Favorites",
-                "M12 21L3 12C-2 5 7 0 12 7C17 0 26 5 21 12Z",
-                Msg::Go(Page::Library),
-                self.page == Page::Library
-            ),
-            tool(
-                "Add a show",
-                "M12 3V21M3 12H21",
-                Msg::Go(Page::Discover),
-                self.page == Page::Discover
-            ),
-            space().height(Fill),
-            tool(
-                "Unwatched episodes",
-                "M20 12V21H3V4H15M8 11L12 15L22 4",
-                Msg::Backlog,
-                self.backlog
-            ),
-            tool(
-                "Settings",
-                "M4 6H20M4 12H20M4 18H20M8 4V8M16 10V14M10 16V20",
-                Msg::Go(Page::Settings),
-                self.page == Page::Settings
-            ),
-            tool(
-                "TVmaze · CC BY-SA",
-                "M12 11V17M12 7V7.2M12 2A10 10 0 1 0 12.01 2",
-                Msg::Credit,
-                false
-            ),
-        ]
-        .padding([12, 9])
-        .height(Fill)
-        .spacing(7);
         let main = match self.page {
             Page::Library | Page::Discover => self.gallery(),
+            Page::Connections => self.connections(),
+            Page::Transfers => self.transfers(),
             _ if self.backlog => self.backlog_view(),
             _ => self.calendar(),
         };
-        let mut content = column![].height(Fill).width(Fill);
+        let mut content = column![self.toolbar()].height(Fill).width(Fill);
         if let Some(error) = &self.error {
             content = content.push(
                 container(
@@ -194,54 +276,31 @@ impl App {
                     ]
                     .align_y(Center),
                 )
-                .padding([3, 10])
-                .style(|_| bg(color!(0x803a36))),
-            );
+                .padding([3, 20])
+                .style(|_| bg(color!(0xfbeae2))),
+            )
         }
-        let mut split = row![content.push(main)].height(Fill);
+        let mut split = row![main].height(Fill).width(Fill);
         if self.has_drawer() {
             split = split.push(
-                container(self.drawer())
-                    .width(355)
-                    .height(Fill)
-                    .padding(16)
-                    .style(|_| bg(SURFACE)),
-            );
-        }
-        let foreground = row![
-            container(rail).style(|_| bg(Color::from_rgba8(10, 12, 15, 0.78))),
-            split
-        ];
-        let art = self
-            .selection
-            .and_then(|id| self.cached("backdrop", id))
-            .or_else(|| {
-                self.library
-                    .shows
-                    .iter()
-                    .find_map(|show| self.cached("backdrop", show.id))
-            });
-        let backdrop: Ui = match art.filter(|_| !self.library.hide_art) {
-            Some(path) => image(path)
-                .content_fit(ContentFit::Cover)
-                .width(Fill)
+                container(
+                    container(self.drawer())
+                        .height(Fill)
+                        .width(Fill)
+                        .padding(18)
+                        .style(|_| bg(CARD).border(iced::border::rounded(28))),
+                )
+                .width(360)
                 .height(Fill)
-                .opacity(0.36)
-                .into(),
-            None => svg(svg::Handle::from_memory(
-                include_bytes!("../assets/dusk.svg").as_slice(),
-            ))
-            .content_fit(ContentFit::Cover)
-            .width(Fill)
-            .height(Fill)
-            .opacity(0.68)
-            .into(),
-        };
-        stack![backdrop, foreground]
-            .width(Fill)
-            .height(Fill)
-            .clip(true)
-            .into()
+                .padding(iced::Padding {
+                    top: 12.,
+                    right: 16.,
+                    bottom: 16.,
+                    left: 0.,
+                }),
+            )
+        }
+        content.push(split).into()
     }
     fn cached(&self, kind: &str, id: u64) -> Option<std::path::PathBuf> {
         let path = self.store.as_ref()?.dir.join(format!("{kind}-{id}.jpg"));
@@ -252,382 +311,6 @@ impl App {
             || self.selection.is_some()
             || self.page == Page::Settings
             || self.month_picker.is_some()
-    }
-    fn calendar(&self) -> Ui<'_> {
-        let origin = airlume_core::calendar_origin(self.start, self.library.monday_first);
-        let header = row![
-            action("‹", Some(Msg::Month(-1)), CONTROL, WHITE),
-            space().width(Fill),
-            tooltip(
-                button(
-                    row![
-                        title(&self.start.format("%B %Y").to_string()),
-                        text("⌄").size(16)
-                    ]
-                    .align_y(Center)
-                    .spacing(9)
-                )
-                .on_press(Msg::ChooseMonth)
-                .style(|_, s| paint(CLEAR, WHITE, s)),
-                text("Jump to month"),
-                tooltip::Position::Bottom
-            ),
-            space().width(Fill),
-            action("›", Some(Msg::Month(1)), CONTROL, WHITE)
-        ]
-        .align_y(Center);
-        let mut labels = row![];
-        for i in 0..7 {
-            let label = (origin + Days::new(i))
-                .format("%a")
-                .to_string()
-                .to_uppercase();
-            labels = labels.push(
-                container(text(label).font(BOLD).size(12).color(color!(0xd5d9e0)))
-                    .center_x(Fill)
-                    .padding([10, 0]),
-            );
-        }
-        let mut month = column![header, labels].width(Fill).height(Fill).spacing(2);
-        let days = self.library.days::<42, _>(origin, &Local);
-        let total: usize = days
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| (origin + Days::new(*i as u64)).month() == self.start.month())
-            .map(|(_, episodes)| episodes.len())
-            .sum();
-        let slots = event_slots(self.window.height, self.error.is_some());
-        for w in 0..6 {
-            let first = origin + Days::new(w * 7);
-            let mut line = row![].height(Fill).spacing(2);
-            for (i, entries) in days[w as usize * 7..w as usize * 7 + 7].iter().enumerate() {
-                let date = first + Days::new(i as u64);
-                let today = date == self.today;
-                let selected = self.day == Some(date);
-                let dim = date.month() != self.start.month();
-                let tint = if today {
-                    GOLD
-                } else {
-                    Color::from_rgba8(255, 255, 255, if dim { 0.39 } else { 0.84 })
-                };
-                let alpha = if selected {
-                    0.56
-                } else if dim {
-                    0.32
-                } else {
-                    0.17
-                };
-                let number = container(
-                    text(date.day().to_string())
-                        .size(if today { 20 } else { 16 })
-                        .font(BOLD)
-                        .color(tint),
-                )
-                .align_right(Fill)
-                .align_bottom(Fill);
-                let surface = button(number)
-                    .padding([5, 9])
-                    .width(Fill)
-                    .height(Fill)
-                    .on_press(Msg::Pick(date))
-                    .style(move |_, s| {
-                        let fill = if s == button::Status::Hovered {
-                            0.54
-                        } else {
-                            alpha
-                        };
-                        button::Style {
-                            border: iced::Border {
-                                width: if today || selected { 1.5 } else { 0.5 },
-                                radius: 5.into(),
-                                color: if selected {
-                                    WHITE
-                                } else if today {
-                                    GOLD
-                                } else {
-                                    Color::from_rgba8(255, 255, 255, 0.2)
-                                },
-                            },
-                            ..Default::default()
-                        }
-                        .with_background(Color::from_rgba8(0, 0, 0, fill))
-                    });
-                let mut cell = stack![surface].width(Fill).height(Fill).clip(true);
-                if !entries.is_empty() {
-                    let mut events = column![].spacing(2).padding(3);
-                    let narrow = self.window.width < 985. && self.has_drawer();
-                    let visible = if narrow {
-                        0
-                    } else if entries.len() > slots {
-                        slots - 1
-                    } else {
-                        slots
-                    };
-                    for (show, ep) in entries.iter().take(visible) {
-                        let tint = if ep.marks.downloaded {
-                            GREEN
-                        } else {
-                            Color::from_rgba8(0, 0, 0, 0.65)
-                        };
-                        let fg = if ep.marks.watched_at.is_some() {
-                            MUTED
-                        } else {
-                            WHITE
-                        };
-                        let label = text(short_title(
-                            &show.name,
-                            self.window.width,
-                            self.has_drawer(),
-                        ))
-                        .size(12)
-                        .wrapping(text::Wrapping::None)
-                        .width(Fill);
-                        let info = format!(
-                            "{}  {}  ·  {}",
-                            show.name,
-                            ep.code(),
-                            ep.airs.unwrap().with_timezone(&Local).format("%H:%M")
-                        );
-                        let chip = button(label)
-                            .padding([2, 5])
-                            .clip(true)
-                            .width(Fill)
-                            .on_press(Msg::Pick(date))
-                            .style(move |_, s| paint(tint, fg, s));
-                        events = events.push(row![
-                            tooltip(
-                                chip,
-                                container(text(info).size(13))
-                                    .padding(6)
-                                    .style(|_| bg(RAIL)),
-                                tooltip::Position::Top
-                            ),
-                            action(
-                                if ep.marks.watched_at.is_some() {
-                                    "✓"
-                                } else {
-                                    "○"
-                                },
-                                Some(Msg::Toggle(show.id, ep.id, Toggle::Watched)),
-                                tint,
-                                fg
-                            )
-                            .padding([0, 3])
-                        ]);
-                    }
-                    if entries.len() > visible {
-                        let count = entries.len() - visible;
-                        let caption = if narrow {
-                            format!("• {count}")
-                        } else if visible == 0 {
-                            format!("{count} episodes")
-                        } else {
-                            format!("+{count} more")
-                        };
-                        events = events.push(
-                            button(text(caption).size(12).wrapping(text::Wrapping::None))
-                                .padding([2, 4])
-                                .clip(true)
-                                .width(Fill)
-                                .on_press(Msg::Pick(date))
-                                .style(|_, s| paint(Color::from_rgba8(13, 18, 27, 0.75), WHITE, s)),
-                        );
-                    }
-                    cell = cell.push(events);
-                }
-                line = line.push(cell);
-            }
-            month = month.push(line);
-        }
-        let footer = if self.library.shows.is_empty() {
-            action(
-                "+  Add your first show",
-                Some(Msg::Go(Page::Discover)),
-                GOLD,
-                RAIL,
-            )
-        } else {
-            action("Today", Some(Msg::Month(0)), CONTROL, WHITE)
-        };
-        month
-            .push(
-                row![
-                    footer,
-                    space().width(12),
-                    note(match total {
-                        0 => "No episodes this month".into(),
-                        1 => "1 episode".into(),
-                        n => format!("{n} episodes"),
-                    }),
-                    space().width(Fill),
-                    ghost("TVmaze", Msg::Credit)
-                ]
-                .align_y(Center)
-                .padding(iced::Padding::default().top(9)),
-            )
-            .padding(iced::Padding {
-                top: 12.,
-                right: 22.,
-                bottom: 12.,
-                left: 14.,
-            })
-            .into()
-    }
-
-    fn gallery(&self) -> Ui<'_> {
-        let add = self.page == Page::Discover;
-        let mut page = column![].spacing(16).width(Fill).height(Fill);
-        if add {
-            let ready = !self.pending && !self.query.trim().is_empty();
-            page = page.push(
-                row![
-                    text_input("Search for a show…", &self.query)
-                        .id("search")
-                        .on_input(Msg::Query)
-                        .on_submit_maybe(ready.then_some(Msg::Search))
-                        .padding(11),
-                    action("Search", ready.then_some(Msg::Search), GOLD, RAIL),
-                    ghost("Favorites", Msg::Go(Page::Library))
-                ]
-                .spacing(10)
-                .align_y(Center),
-            );
-            page = page.push(title(if self.query.is_empty() {
-                "Airing today in the US"
-            } else {
-                "Search results"
-            }));
-        } else {
-            page = page.push(
-                row![
-                    title("Favorites"),
-                    space().width(Fill),
-                    ghost("+  Add a show", Msg::Go(Page::Discover))
-                ]
-                .align_y(Center),
-            );
-        }
-        if !add && !self.library.shows.is_empty() {
-            page = page.push(
-                text_input("Filter favorites…", &self.filter)
-                    .id("filter")
-                    .padding(10)
-                    .on_input(Msg::Filter),
-            );
-        }
-        let mut tiles = row![].spacing(14);
-        if self.pending {
-            page = page.push(note("Loading from TVmaze…"));
-        }
-        if add {
-            if self.results.is_none() && !self.pending {
-                if self.error.is_some() && self.query.is_empty() {
-                    page = page.push(ghost("Retry", Msg::Go(Page::Discover)));
-                } else if !self.query.is_empty() && self.error.is_none() {
-                    page = page.push(note("Press Enter to search TVmaze."));
-                }
-            }
-            if let Some(hits) = &self.results {
-                if hits.is_empty() {
-                    page = page.push(note("No shows found. Try another title."));
-                }
-                for hit in hits {
-                    let saved = self.library.show(hit.id).is_some();
-                    let msg = if saved {
-                        Some(Msg::Select(hit.id))
-                    } else {
-                        (!self.pending).then(|| Msg::Load(hit.id, hit.name.clone()))
-                    };
-                    let caption = if saved {
-                        "In favorites".into()
-                    } else {
-                        format!(
-                            "+  Add   ·   {}",
-                            hit.description().split("  ·  ").next().unwrap_or_default()
-                        )
-                    };
-                    tiles = tiles.push(self.tile(hit.id, &hit.name, caption, msg));
-                }
-            }
-        } else {
-            if self.library.shows.is_empty() {
-                page = page.push(note("Add a show to start your calendar."));
-            }
-            let query = self.filter.trim().to_lowercase();
-            let matches: Vec<_> = self
-                .library
-                .shows
-                .iter()
-                .filter(|s| s.name.to_lowercase().contains(&query))
-                .collect();
-            if matches.is_empty() && !query.is_empty() {
-                page = page.push(note("No favorites match this filter."));
-            }
-            for show in matches {
-                let watched = show
-                    .episodes
-                    .iter()
-                    .filter(|e| e.marks.watched_at.is_some())
-                    .count();
-                tiles = tiles.push(self.tile(
-                    show.id,
-                    &show.name,
-                    format!("{watched} / {} watched", show.episodes.len()),
-                    Some(Msg::Select(show.id)),
-                ));
-            }
-        }
-        page = page
-            .push(
-                scrollable(
-                    container(tiles.wrap())
-                        .width(Fill)
-                        .padding(iced::Padding::default().right(16)),
-                )
-                .width(Fill)
-                .id("gallery")
-                .height(Fill),
-            )
-            .push(note("TV data by TVmaze   ·   CC BY-SA"));
-        container(page).padding(24).style(|_| bg(SURFACE)).into()
-    }
-    fn tile<'a>(&self, id: u64, name: &'a str, caption: String, msg: Option<Msg>) -> Ui<'a> {
-        let handle = self
-            .posters
-            .get(&id)
-            .cloned()
-            .or_else(|| self.cached("poster", id).map(image::Handle::from_path));
-        let cover: Ui = match handle {
-            Some(handle) => image(handle)
-                .border_radius(9)
-                .content_fit(ContentFit::Cover)
-                .width(137)
-                .height(192)
-                .into(),
-            None => container(text(truncate(name, 46)).font(DISPLAY).size(18).center())
-                .width(137)
-                .height(192)
-                .align_x(Center)
-                .align_y(Center)
-                .padding(8)
-                .style(|_| bg(CONTROL).border(iced::border::rounded(9)))
-                .into(),
-        };
-        let label = container(
-            text(truncate(name, 16))
-                .size(13)
-                .font(BOLD)
-                .wrapping(text::Wrapping::None),
-        )
-        .width(137)
-        .height(18)
-        .clip(true);
-        button(column![cover, label, text(caption).size(12)].spacing(4))
-            .width(145)
-            .padding(4)
-            .on_press_maybe(msg)
-            .style(|_, s| paint(CLEAR, WHITE, s))
-            .into()
     }
     fn details<'a>(&self, show: &'a Show, ep: &'a Episode) -> Ui<'a> {
         let air = ep
@@ -642,41 +325,55 @@ impl App {
             action(
                 label,
                 Some(Msg::Toggle(show.id, ep.id, kind)),
-                if active { GREEN } else { CONTROL },
-                WHITE,
+                if active { LAGOON } else { CONTROL },
+                INK,
             )
             .padding([7, 10])
         };
         let mut item = column![].spacing(7);
-        if self.selection.is_none() {
+        if self.selection != Some(show.id) {
             item = item.push(ghost(&show.name, Msg::Select(show.id)).padding(0));
         }
-        item.push(text(&ep.title).size(16).font(BOLD))
-            .push(note(format!("{}   ·   {air}", ep.code())))
-            .push(
-                row![
-                    toggle(
-                        if ep.marks.downloaded {
-                            "✓ Downloaded"
-                        } else {
-                            "Downloaded"
-                        },
-                        ep.marks.downloaded,
-                        Toggle::Downloaded
-                    ),
-                    toggle(
-                        if ep.marks.watched_at.is_some() {
-                            "✓ Watched"
-                        } else {
-                            "Watched"
-                        },
-                        ep.marks.watched_at.is_some(),
-                        Toggle::Watched
-                    )
-                ]
-                .spacing(7),
-            )
-            .into()
+        item.push(
+            row![
+                text(&ep.title).size(16).font(SEMIBOLD).width(Fill),
+                tooltip(
+                    button(icon("M12 3V15M7 10L12 15L17 10M4 16V20H20V16", "#1a1817"))
+                        .on_press(msg(Service::Link(show.id, ep.id)))
+                        .padding(3)
+                        .style(|_, s| paint(CLEAR, INK, s)),
+                    text("Link a transfer"),
+                    tooltip::Position::Left
+                )
+            ]
+            .align_y(Center)
+            .spacing(8),
+        )
+        .push(meta(format!("{}   ·   {air}", ep.code())))
+        .push(
+            row![
+                toggle(
+                    if ep.marks.downloaded {
+                        "✓ Downloaded"
+                    } else {
+                        "Downloaded"
+                    },
+                    ep.marks.downloaded,
+                    Toggle::Downloaded
+                ),
+                toggle(
+                    if ep.marks.watched_at.is_some() {
+                        "✓ Watched"
+                    } else {
+                        "Watched"
+                    },
+                    ep.marks.watched_at.is_some(),
+                    Toggle::Watched
+                )
+            ]
+            .spacing(7),
+        )
+        .into()
     }
     fn drawer(&self) -> Ui<'_> {
         let selected = self.selection.and_then(|id| self.library.show(id));
@@ -691,7 +388,7 @@ impl App {
         };
         let mut content = column![
             row![
-                container(title(&truncate(&heading, 38))).width(Fill),
+                container(title(&truncate(&heading, 38)).size(23)).width(Fill),
                 ghost("Close", Msg::ClosePanel)
             ]
             .align_y(Center)
@@ -713,9 +410,9 @@ impl App {
                     let month = n * 3 + m;
                     let date = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
                     let (c, f) = if date == self.start {
-                        (GOLD, RAIL)
+                        (ACCENT, PAPER)
                     } else {
-                        (CONTROL, WHITE)
+                        (CONTROL, INK)
                     };
                     months = months.push(
                         action(&date.format("%b").to_string(), Some(Msg::Jump(month)), c, f)
@@ -726,7 +423,9 @@ impl App {
             }
             list = list.push(ghost("Return to today", Msg::MonthHome));
         } else if self.page == Page::Settings {
-            list=list.push(toggler(self.library.monday_first).label("Start weeks on Monday").on_toggle(Msg::Monday))
+            list=list.push(action("Sync & backups",Some(Msg::Go(Page::Connections)),CONTROL,INK).width(Fill))
+                .push(action("Downloads",Some(Msg::Go(Page::Transfers)),CONTROL,INK).width(Fill))
+                .push(toggler(self.library.monday_first).label("Start weeks on Monday").on_toggle(Msg::Monday))
                 .push(toggler(!self.library.hide_art).label("Use show artwork").on_toggle(Msg::ArtworkEnabled))
                 .push(toggler(self.library.specials).label("Show specials").on_toggle(Msg::Specials))
                 .push(toggler(self.library.paired).label("Link watched and downloaded").on_toggle(Msg::Pair))
@@ -754,11 +453,23 @@ impl App {
                             },
                             (!self.pending).then(|| Msg::Load(show.id, show.name.clone())),
                             CONTROL,
-                            WHITE
+                            INK
                         ),
                         ghost("Remove", Msg::Confirm(true))
                     ]
                     .spacing(8),
+                );
+            }
+            content = content.push(
+                toggler(!self.library.hidden.contains(&show.id))
+                    .label("Show on calendar")
+                    .on_toggle(move |v| msg(Service::Visible(show.id, v))),
+            );
+            if self.services.connected && self.services.source.validate().is_ok() {
+                content = content.push(
+                    toggler(self.services.automatic.contains(&show.id))
+                        .label("Auto-download this session")
+                        .on_toggle(move |v| msg(Service::Allow(show.id, v))),
                 );
             }
             let seasons: std::collections::BTreeSet<_> =
@@ -769,8 +480,12 @@ impl App {
                 row![
                     pick_list(choices, Some(SeasonChoice(self.season)), |s| Msg::Season(
                         s.0
-                    )),
+                    ))
+                    .text_size(14)
+                    .padding([9, 12])
+                    .style(|_, _| menu_style()),
                     checkbox(self.unwatched)
+                        .text_size(14)
                         .label("Unwatched")
                         .on_toggle(Msg::Unwatched)
                 ]
@@ -808,7 +523,7 @@ impl App {
                     "Mark aired episodes watched",
                     Some(Msg::MarkDay(date)),
                     CONTROL,
-                    WHITE,
+                    INK,
                 ));
             }
             if days[0].is_empty() {
@@ -822,7 +537,7 @@ impl App {
         }
         content
             .push(
-                scrollable(list.width(Fill).padding(iced::Padding::default().right(16)))
+                scroll_area(list.width(Fill).padding(iced::Padding::default().right(16)))
                     .width(Fill)
                     .id("episodes")
                     .height(Fill),
@@ -831,32 +546,67 @@ impl App {
             .into()
     }
     fn backlog_view(&self) -> Ui<'_> {
-        let mut list = column![].spacing(20);
+        let mut list = column![].spacing(16);
         let mut count = 0;
+        let now = Utc::now();
         for day in self.library.days::<31, _>(self.start, &Local) {
+            let mut items = column![].spacing(14);
+            let mut heading = None;
             for (show, ep) in day {
-                if ep.airs.is_some_and(|t| {
-                    t <= Utc::now() && t.with_timezone(&Local).month() == self.start.month()
-                }) && ep.marks.watched_at.is_none()
+                if let Some(t) = ep
+                    .airs
+                    .filter(|t| *t <= now && t.with_timezone(&Local).month() == self.start.month())
+                    && ep.marks.watched_at.is_none()
                 {
-                    list = list.push(self.details(show, ep));
+                    if heading.is_none() {
+                        heading = Some(t.with_timezone(&Local).date_naive())
+                    } else {
+                        items = items
+                            .push(container(space().height(1).width(Fill)).style(|_| bg(CONTROL)));
+                    }
+                    items = items.push(self.details(show, ep));
                     count += 1;
                 }
             }
+            if let Some(date) = heading {
+                let heading = row![
+                    text(date.format("%A, %b %-d").to_string())
+                        .font(SEMIBOLD)
+                        .size(17),
+                    space().width(Fill),
+                    action("Mark day watched", Some(Msg::MarkDay(date)), CONTROL, INK)
+                ]
+                .align_y(Center);
+                list = list.push(
+                    container(column![heading, items].spacing(14))
+                        .width(Fill)
+                        .padding(22)
+                        .style(|_| bg(CARD).border(iced::border::rounded(28))),
+                );
+            }
         }
         if count == 0 {
-            list = list.push(note("No unwatched episodes this month."));
+            list = list.push(
+                container(note("No unwatched episodes this month."))
+                    .width(Fill)
+                    .padding(24)
+                    .style(|_| bg(CARD).border(iced::border::rounded(28))),
+            );
         }
+        let header = row![
+            title("Unwatched").size(if self.selection.is_some() { 24 } else { 32 }),
+            space().width(Fill),
+            meta(self.start.format("%B %Y").to_string())
+        ]
+        .align_y(Center);
         container(
-            column![
-                title(&self.start.format("Unwatched  ·  %B %Y").to_string()),
-                scrollable(list).height(Fill)
-            ]
-            .spacing(16),
+            column![header, scroll_area(list.width(Fill)).height(Fill)]
+                .spacing(20)
+                .max_width(752),
         )
-        .width(Fill)
-        .padding(24)
-        .style(|_| bg(RAIL))
+        .center_x(Fill)
+        .padding([20, 24])
+        .height(Fill)
         .into()
     }
 }
@@ -883,25 +633,4 @@ fn truncate(label: &str, max: usize) -> String {
             .take(max.saturating_sub(1))
             .collect::<String>()
     )
-}
-fn short_title(name: &str, width: f32, drawer: bool) -> String {
-    let grid = width - 112. - if drawer { 355. } else { 0. };
-    truncate(name, ((grid / 7. - 37.) / 6.8).max(2.) as usize)
-}
-fn event_slots(height: f32, error: bool) -> usize {
-    let cell = (height - 159. - if error { 70. } else { 0. }) / 6.;
-    ((cell - 32.) / 22.).clamp(1., 10.) as usize
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dense_calendar_keeps_access_to_overflow_at_minimum_size() {
-        assert_eq!(event_slots(590., true), 1);
-        assert!(event_slots(740., false) >= 2);
-        assert!(event_slots(1100., false) > event_slots(740., false));
-        assert!(short_title("An extremely long series name", 820., true).ends_with('…'));
-        assert_eq!(truncate("きょうは晴れ", 4), "きょう…");
-    }
 }

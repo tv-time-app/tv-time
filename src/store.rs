@@ -1,5 +1,5 @@
-use directories::ProjectDirs;
 use airlume_core::Library;
+use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::io::{BufWriter, Write};
 use std::{
@@ -24,8 +24,7 @@ impl Store {
         let dir = std::env::var_os("AIRLUME_DATA_DIR")
             .map(PathBuf::from)
             .or_else(|| {
-                ProjectDirs::from("tv", "Airlume", "Airlume")
-                    .map(|p| p.data_local_dir().to_owned())
+                ProjectDirs::from("tv", "airlume", "desktop").map(|p| p.data_local_dir().to_owned())
             })
             .ok_or("Cannot locate your data folder.")?;
         Self::at(dir)
@@ -77,6 +76,32 @@ impl Store {
         drop(out);
         file.as_file().sync_all()?;
         file.persist(self.dir.join("library.json"))?;
+        Ok(())
+    }
+}
+
+impl Store {
+    pub fn recovery(&self, library: &Library) -> io::Result<PathBuf> {
+        let path = self.dir.join("Recovery");
+        fs::create_dir_all(&path)?;
+        let dest = path.join(format!(
+            "Airlume-{}.json",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S-%f")
+        ));
+        Self::export(&dest, library)?;
+        Ok(dest)
+    }
+    pub fn export(path: &std::path::Path, library: &Library) -> io::Result<()> {
+        let mut snapshot = library.clone();
+        snapshot.transfers.clear();
+        let bytes = serde_json::to_vec(&Snapshot {
+            version: 1,
+            library: snapshot,
+        })?;
+        let mut temp = NamedTempFile::new_in(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
         Ok(())
     }
 }

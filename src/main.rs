@@ -1,27 +1,42 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod artwork;
+mod backups;
+
+mod indexer;
+mod integrations;
+mod migration;
+mod trakt;
+mod transfers;
 
 mod provider;
 mod store;
 mod view;
 
-use chrono::{Datelike, Local, Months, NaiveDate, Utc};
 use airlume_core::{Library, Show, Toggle};
+use chrono::{Datelike, Local, Months, NaiveDate, Utc};
 use iced::{Size, Subscription, Task, keyboard, widget::operation};
 use provider::Hit;
 use store::Store;
 
 fn main() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
+    iced::application(App::boot, App::update, App::view)
+        .default_font(view::BODY)
+        .font(view::GEIST)
+        .font(view::GEIST_BOLD)
+        .font(view::GEIST_SEMIBOLD)
+        .font(view::MONO_FONT)
         .title("Airlume")
         .theme(view::theme)
         .window(iced::window::Settings {
-            size: Size::new(1060., 740.),
+            size: Size::new(1280., 860.),
             min_size: Some(Size::new(820., 590.)),
             ..Default::default()
         })
         .subscription(|_| {
             Subscription::batch([
                 iced::time::every(std::time::Duration::from_secs(60)).map(|_| Msg::Tick),
+                iced::time::every(std::time::Duration::from_secs(10))
+                    .map(|_| integrations::msg(integrations::Event::Poll)),
                 iced::window::resize_events().map(|(_, size)| Msg::Resize(size)),
                 keyboard::listen().map(Msg::Key),
             ])
@@ -35,11 +50,14 @@ enum Page {
     Library,
     Discover,
     Settings,
+    Connections,
+    Transfers,
 }
 
 #[derive(Clone, Debug)]
 enum Msg {
     Go(Page),
+    Service(Box<integrations::Event>),
     Month(i8),
     MonthHome,
     Resize(Size),
@@ -55,7 +73,10 @@ enum Msg {
     MarkDay(NaiveDate),
     Pick(NaiveDate),
     Poster(u64, u64, Option<Vec<u8>>),
-    Artwork(u64, Option<Vec<u8>>, Option<Vec<u8>>),
+    Redraw,
+    MorePosters,
+    BackupFrequency(backups::Frequency),
+    BackupDone(Result<(), String>),
     ClosePanel,
     Backlog,
     Tick,
@@ -76,6 +97,8 @@ enum Msg {
 }
 
 struct App {
+    backups: backups::Backups,
+    services: integrations::Services,
     store: Option<Store>,
     library: Library,
     client: Result<reqwest::Client, String>,
@@ -95,14 +118,62 @@ struct App {
     limit: usize,
     window: Size,
     month_picker: Option<i32>,
+    poster_limit: usize,
     filter: String,
     season: Option<u32>,
     unwatched: bool,
 }
 
 impl App {
-    fn new() -> Self {
-        Self::with_store(Store::open())
+    fn boot() -> (Self, Task<Msg>) {
+        let mut app = Self::with_store(Store::open());
+        let job = Task::batch([app.featured_art(), app.scheduled_copy()]);
+        (app, job)
+    }
+    fn visible_shows(&self) -> Vec<&Show> {
+        let filter = self.filter.trim().to_lowercase();
+        self.library
+            .shows
+            .iter()
+            .filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter))
+            .collect()
+    }
+    fn cover(&self, id: u64, backdrop: bool) -> Task<Msg> {
+        let (Ok(client), Some(store)) = (&self.client, &self.store) else {
+            return Task::none();
+        };
+        if self.library.hide_art {
+            return Task::none();
+        }
+        Task::perform(
+            artwork::load(
+                client.clone(),
+                store.dir.clone(),
+                id,
+                self.library.tvdb.get(&id).copied(),
+                self.library.artwork.get(&id).cloned(),
+                backdrop,
+            ),
+            |_| Msg::Redraw,
+        )
+    }
+    fn gallery_art(&self, skip: usize) -> Task<Msg> {
+        Task::batch(
+            self.visible_shows()
+                .iter()
+                .take(self.poster_limit)
+                .skip(skip)
+                .map(|s| self.cover(s.id, false)),
+        )
+    }
+    fn featured_art(&self) -> Task<Msg> {
+        if self.window.width < 1100. || self.library.hide_art {
+            return Task::none();
+        }
+        self.upcoming()
+            .first()
+            .map(|(s, _)| self.cover(s.id, true))
+            .unwrap_or_default()
     }
     fn with_store(source: Result<(Store, Library), String>) -> Self {
         let (store, library, error) = match source {
@@ -111,6 +182,20 @@ impl App {
         };
         let today = Local::now().date_naive();
         Self {
+            services: integrations::Services {
+                client_id: std::env::var("AIRLUME_TRAKT_CLIENT_ID")
+                    .ok()
+                    .or_else(|| {
+                        store.as_ref().and_then(|s| {
+                            std::fs::read_to_string(s.dir.join("trakt-client-id")).ok()
+                        })
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                ..Default::default()
+            },
+            backups: backups::Backups::load(store.as_ref()),
             store,
             library,
             error,
@@ -128,8 +213,9 @@ impl App {
             selection: None,
             confirming: false,
             limit: 60,
-            window: Size::new(1060., 740.),
+            window: Size::new(1280., 860.),
             month_picker: None,
+            poster_limit: 30,
             filter: String::new(),
             season: None,
             unwatched: false,
@@ -147,6 +233,7 @@ impl App {
             return false;
         }
         self.library = next;
+        self.services.revision += 1;
         self.error = None;
         true
     }
@@ -160,7 +247,14 @@ impl App {
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Resize(size) => self.window = size,
+            Msg::Service(e) => return self.service(*e),
+            Msg::Resize(size) => {
+                let reveal = self.window.width < 1100. && size.width >= 1100.;
+                self.window = size;
+                if reveal {
+                    return self.featured_art();
+                }
+            }
             Msg::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use keyboard::{Key, key::Named};
                 let next = match key.as_ref() {
@@ -182,6 +276,7 @@ impl App {
                 return self.update(next);
             }
             Msg::ChooseMonth => {
+                self.backlog = false;
                 let was_open = self.month_picker.is_some();
                 self.cancel();
                 self.day = None;
@@ -206,14 +301,23 @@ impl App {
                 }
             }
             Msg::Filter(value) => {
+                self.selection = None;
+                self.confirming = false;
                 self.filter = value;
-                return operation::snap_to("gallery", operation::RelativeOffset::START);
+                self.poster_limit = 30;
+                return Task::batch([
+                    self.gallery_art(0),
+                    operation::snap_to("gallery", operation::RelativeOffset::START),
+                ]);
             }
             Msg::Monday(v) => {
                 self.commit(|l| l.monday_first = v);
             }
             Msg::ArtworkEnabled(v) => {
                 self.commit(|l| l.hide_art = !v);
+                if v {
+                    return self.featured_art();
+                }
             }
             Msg::Season(s) => {
                 self.season = s;
@@ -227,7 +331,12 @@ impl App {
             Msg::MarkDay(day) => {
                 let now = Utc::now();
                 self.commit(|l| {
-                    for ep in l.shows.iter_mut().flat_map(|s| &mut s.episodes) {
+                    for ep in l
+                        .shows
+                        .iter_mut()
+                        .filter(|s| !l.hidden.contains(&s.id))
+                        .flat_map(|s| &mut s.episodes)
+                    {
                         if (!ep.special || l.specials)
                             && ep.marks.watched_at.is_none()
                             && ep.airs.is_some_and(|t| {
@@ -240,6 +349,9 @@ impl App {
                 });
             }
             Msg::Go(page) => {
+                if self.page == Page::Transfers && page != Page::Transfers {
+                    self.services.leave_transfers();
+                }
                 self.cancel();
                 self.page = page;
                 self.selection = None;
@@ -266,16 +378,33 @@ impl App {
                     }
                     return operation::focus("search");
                 }
+                if page == Page::Schedule {
+                    return self.featured_art();
+                }
                 if page == Page::Library {
-                    return operation::focus("filter");
+                    return Task::batch([self.gallery_art(0), operation::focus("filter")]);
                 }
             }
+            Msg::BackupFrequency(f) => {
+                if let Some(store) = &self.store {
+                    if let Err(e) = self.backups.set(store, f) {
+                        self.error = Some(format!("Could not save schedule. {e}"))
+                    } else {
+                        return self.scheduled_copy();
+                    }
+                }
+            }
+            Msg::BackupDone(result) => self.backups.finish(result),
             Msg::Tick => {
                 let now = Local::now().date_naive();
                 if self.start == self.today.with_day(1).unwrap() && self.day.is_none() {
                     self.start = now.with_day(1).unwrap();
                 }
                 self.today = now;
+                return Task::batch([
+                    self.service(integrations::Event::Auto),
+                    self.scheduled_copy(),
+                ]);
             }
             Msg::MonthHome => {
                 self.start = self.today.with_day(1).unwrap();
@@ -305,9 +434,12 @@ impl App {
                 self.selection = None;
             }
             Msg::Backlog => {
+                if self.page == Page::Transfers {
+                    self.services.leave_transfers();
+                }
                 self.cancel();
                 self.page = Page::Schedule;
-                self.backlog = !self.backlog;
+                self.backlog = true;
                 self.day = None;
                 self.selection = None;
             }
@@ -323,15 +455,10 @@ impl App {
                 self.posters
                     .insert(id, iced::widget::image::Handle::from_bytes(bytes));
             }
-            Msg::Artwork(id, poster, backdrop) if self.library.show(id).is_some() => {
-                if let Some(store) = &self.store {
-                    for (key, data) in [("poster", poster), ("backdrop", backdrop)] {
-                        if let Some(bytes) = data {
-                            let _ =
-                                std::fs::write(store.dir.join(format!("{key}-{id}.jpg")), bytes);
-                        }
-                    }
-                }
+            Msg::MorePosters => {
+                let old = self.poster_limit;
+                self.poster_limit += 30;
+                return self.gallery_art(old);
             }
             Msg::Query(value) => {
                 self.cancel();
@@ -367,6 +494,7 @@ impl App {
                         self.posters.clear();
                         let jobs: Vec<_> = hits
                             .iter()
+                            .filter(|_| !self.library.hide_art)
                             .filter_map(|h| {
                                 let id = h.id;
                                 Some(Task::perform(
@@ -396,6 +524,16 @@ impl App {
                 self.pending = true;
                 self.error = None;
                 let token = self.request;
+                if let Some(tid) = id.checked_sub(migration::TRAKT_BASE) {
+                    let app_id = self.services.client_id.clone();
+                    return Task::perform(
+                        async move {
+                            let api = trakt::Api::new(&app_id, None)?;
+                            migration::trakt_show(&api, tid, &name).await
+                        },
+                        move |r| Msg::Loaded(token, r),
+                    );
+                }
                 return Task::perform(provider::load(client, id, name), move |r| {
                     Msg::Loaded(token, r)
                 });
@@ -405,14 +543,19 @@ impl App {
                 match result {
                     Ok(show) => {
                         let id = show.id;
-                        if self.commit(|l| l.merge(show)) {
-                            let _ = self.update(Msg::Select(id));
-                            if let Ok(client) = &self.client {
-                                return Task::perform(
-                                    provider::art(client.clone(), id),
-                                    move |(p, b)| Msg::Artwork(id, p, b),
-                                );
+                        let tvdb = self
+                            .results
+                            .iter()
+                            .flatten()
+                            .find(|h| h.id == id)
+                            .and_then(Hit::tvdb);
+                        if self.commit(|l| {
+                            l.merge(show);
+                            if let Some(value) = tvdb {
+                                l.tvdb.insert(id, value);
                             }
+                        }) {
+                            return self.update(Msg::Select(id));
                         }
                     }
                     Err(e) => self.error = Some(e),
@@ -429,19 +572,30 @@ impl App {
                 }
                 self.day = None;
                 self.limit = 60;
-                return operation::snap_to("episodes", operation::RelativeOffset::START);
+                return Task::batch([
+                    self.cover(id, true),
+                    operation::snap_to("episodes", operation::RelativeOffset::START),
+                ]);
             }
             Msg::More => self.limit += 60,
             Msg::Confirm(v) => self.confirming = v,
             Msg::Remove(id) if self.confirming => {
                 self.cancel();
-                if self.commit(|l| l.shows.retain(|s| s.id != id)) {
+                if self.commit(|l| {
+                    l.shows.retain(|s| s.id != id);
+                    l.tvdb.remove(&id);
+                    l.artwork.remove(&id);
+                    l.hidden.remove(&id);
+                    l.aliases.remove(&id);
+                    l.transfers.retain(|_, v| v.0 != id);
+                }) {
                     if let Some(store) = &self.store {
                         for key in ["poster", "backdrop"] {
                             let _ = std::fs::remove_file(store.dir.join(format!("{key}-{id}.jpg")));
                         }
                     }
                     self.selection = None;
+                    self.services.forget_show(id);
                     self.limit = 60;
                 }
             }
@@ -453,7 +607,10 @@ impl App {
                         .find(|s| s.id == show)
                         .and_then(|s| s.episodes.iter_mut().find(|e| e.id == id))
                     {
-                        e.marks.toggle(action, l.paired, Utc::now())
+                        e.marks.toggle(action, l.paired, Utc::now());
+                        if matches!(action, Toggle::Downloaded) && !e.marks.downloaded {
+                            l.transfers.retain(|_, pair| *pair != (show, id));
+                        }
                     }
                 });
             }
@@ -531,8 +688,8 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
-    use chrono::Days;
     use airlume_core::Episode;
+    use chrono::Days;
     fn preview() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let app = App::with_store(Store::at(dir.path().into()));
@@ -634,3 +791,6 @@ mod navigation_tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(test)]
+mod integration_tests;
