@@ -187,7 +187,7 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                 order
             }
         });
-        let action_width = if s.connected { 108. } else { 72. };
+        let action_width = if s.connected { 144. } else { 108. };
         for (index, hit) in hits {
             let size = match hit.bytes {
                 0 => "Unknown size".to_string(),
@@ -225,13 +225,18 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
             let listing = button(container(line).id(format!("listing-{index}")))
                 .width(Fill)
                 .padding(11)
-                .on_press_maybe((!s.searching && !s.job_pending).then(|| {
-                    msg(Service::ListingAction(
-                        s.search_epoch,
-                        index,
-                        Selection::OpenDefault,
-                    ))
-                }))
+                .on_press_maybe(
+                    (!s.searching
+                        && !s.job_pending
+                        && !self.downloads.busy
+                        && s.share_hash.is_none())
+                    .then(|| {
+                        crate::downloads::msg(crate::downloads::Event::Start(
+                            s.search_epoch,
+                            Some(index),
+                        ))
+                    }),
+                )
                 .style(move |_, state| {
                     button::Style {
                         text_color: p.ink,
@@ -253,6 +258,16 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                         .then(|| msg(Service::ListingAction(s.search_epoch, index, kind)))
                 };
                 entry = entry
+                    .push(
+                        container(self.top_icon(
+                            "external-action",
+                            "Open in default downloader",
+                            "M14 4H20V10M20 4L10 14M10 5H4V20H19V14",
+                            false,
+                            pick(Selection::OpenDefault),
+                        ))
+                        .id(format!("finder-open-{index}")),
+                    )
                     .push(
                         container(self.top_icon(
                             "magnet-action",
@@ -287,7 +302,24 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
             }
             body = body.push(entry);
         }
-        let mut sheet = column![search, options.wrap()].spacing(8);
+        let auto = action(
+            "Auto download",
+            (!s.results.is_empty()
+                && !s.searching
+                && !s.job_pending
+                && !self.downloads.busy
+                && s.share_hash.is_none())
+            .then(|| crate::downloads::msg(crate::downloads::Event::Start(s.search_epoch, None))),
+            FIRE,
+        )
+        .padding([8, 12]);
+        let mut sheet = column![
+            search,
+            row![container(options.wrap()).width(Fill), auto]
+                .align_y(Center)
+                .spacing(8)
+        ]
+        .spacing(8);
         if !s.search_note.is_empty() {
             let mut status = row![note(&s.search_note).size(13).width(Fill)].align_y(Center);
             if s.browser_search().is_some() {

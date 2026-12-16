@@ -34,9 +34,19 @@ Open a show from a day or your library. Choose **All seasons** or a season, then
 
 Select the download arrow beside Refresh for a complete series or season pack. The arrow on an episode opens a search for just that episode. Opening the dialog searches all supported public sources and configured Torznab feeds concurrently. This shares the query with multiple providers. Select a single provider in the dialog to narrow subsequent searches. Results show the source, size and seeder count. Matching magnet hashes keep the highest-seeded listing. Changing the source or scope runs a new search. Press Return after editing a query.
 
-Click a listing to open the default downloader. Each row offers **Open magnet** and **Save .torrent**. **Add to client** appears when connected. Search results depend on the source. Pack searches use the show name plus `Complete` or a season number such as `S02`. Check that the listing includes the episodes you want. Pack contents are not inferred from a title. Only individual episode jobs are linked to automatic completion tracking.
+### Built-in downloads
 
-Open **Settings → Downloads** to configure a client, then select **Open downloads**. You can also use the download action on an episode. Profiles include Transmission, qBittorrent, aria2, Deluge, rTorrent, µTorrent, BiglyBT, KTorrent, tTorrent and Tixati. Capabilities vary. Use HTTPS outside loopback. Save connection details in the operating system credential store. Linked jobs can mark episodes downloaded on completion. Queue controls act on the connected client.
+**Auto download** ranks seeded matches by title, scope and seeder count, respects quality and size filters, and tries up to four results if metadata is unavailable or no matching video is found. It skips samples and extras. When results are ambiguous, choose a row to inspect the source and select video files yourself. The external-open, magnet and save icons remain available.
+
+The [TV Time engine](https://github.com/tv-time-app/tv-time-core) is compiled into the app. BitTorrent peers and trackers can see your IP address. Download only material you are allowed to share. Torznab results use tracker-only discovery. Public magnets can use DHT. Some private peers decline magnet metadata. Choose a source with a direct enclosure in that case.
+
+Use the toolbar download icon for progress, priority, pause, retry, verification, folder reveal and playback. The Play action opens the largest selected video with your default player. Choose **Options** for destination, KiB/s limits and optional seeding of complete torrents. Each torrent gets a folder named after its hash. Removing a job leaves files intact. Minimize to keep transfers running. After quitting, unfinished work is rechecked next time the app opens. Completion sets downloaded flags only for matched episodes. Enable transfer alerts in Desktop & alerts for system notifications.
+
+The local SQLite queue contains metadata and may contain private tracker addresses. Do not share it. The engine supports BitTorrent v1 over TCP. Pure v2 and uTP-only peers are unsupported.
+
+### Optional external clients
+
+Open **Settings → Downloads → External client**. Profiles include Transmission, qBittorrent, aria2, Deluge, rTorrent, µTorrent, BiglyBT, KTorrent, tTorrent and Tixati. Capabilities vary. Use HTTPS outside loopback. Save connection details in the operating system credential store. Linked jobs can mark episodes downloaded on completion. Queue controls act on the connected client.
 
 In **Search indexer**, choose a supported legacy source or configure Torznab or Jackett. The default is a blank Torznab configuration. Choosing a public source shares your search with that provider. Submit the indexer search explicitly. Select **Save .torrent** to save verified metadata or send the result to a client. For magnet links, the app can look up the info hash through iTorrents. Private indexer results require confirmation before that lookup. If a provider refuses app access, try **Open in browser** where available. See the [source checks](docs/source-checks.md) for tested providers and limitations. Source checks reject untrusted targets and mismatched metadata. Use only content you have permission to download.
 
@@ -71,5 +81,3 @@ Discover opens on trending shows with a configured Trakt client ID. Without one 
 ### Updates and downloads
 
 Settings → About checks GitHub for a stable release at startup and daily. Automatic installation is opt-in. TV Time checks the Ed25519 signature over the version, platform archive name and SHA-256 before installing. Reopen the app to finish. Keep the extracted application in a writable location. The app signature for macOS is ad hoc and the Windows binary is unsigned.
-
-Click a result to open the system downloader. Use the magnet icon to open a magnet or the download icon to save the .torrent file. For file-only sources, a generated magnet contains the info hash only and may require public peers. On macOS, [Nazel](https://nazel.vercel.app) can handle both file types as your default client.

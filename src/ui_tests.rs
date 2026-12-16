@@ -53,7 +53,7 @@ pub(crate) fn snapshot(app: &App, name: &str) {
         );
     }
 }
-fn fixture() -> (tempfile::TempDir, App) {
+pub(crate) fn fixture() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::with_store(Store::at(dir.path().into()));
     app.start = "2026-05-01".parse().unwrap();
@@ -202,6 +202,13 @@ fn desktop_navigation() {
     click(&mut app, "Downloads");
     snapshot(&app, "download-settings");
     click(&mut app, "Open downloads");
+    assert_eq!(app.page, Page::Downloads);
+    click(&mut app, "Options");
+    snapshot(&app, "embedded-options");
+    click(&mut app, "Library");
+    click_icon(&mut app, "settings");
+    click(&mut app, "Downloads");
+    click(&mut app, "External client");
     snapshot(&app, "downloads");
     assert_eq!(app.page, Page::Transfers);
     click_icon(&mut app, "indexer");
@@ -834,8 +841,16 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
         })
         .collect();
     let _ = app.service(Event::Matches(epoch, None, Ok(results)));
+    let mut manual = render(&app);
+    manual.click(Id::new("listing-1")).unwrap();
+    assert!(manual.into_messages().any(|m| matches!(m,Msg::Download(e) if matches!(*e,downloads::Event::Start(n,Some(1)) if n==epoch))));
+    let mut auto = render(&app);
+    auto.click("Auto download").unwrap();
+    assert!(auto.into_messages().any(
+        |m| matches!(m,Msg::Download(e) if matches!(*e,downloads::Event::Start(n,None) if n==epoch))
+    ));
     for (id, expected) in [
-        ("listing-1", "open"),
+        ("finder-open-1", "open"),
         ("finder-magnet-1", "magnet"),
         ("finder-save-1", "save"),
     ] {

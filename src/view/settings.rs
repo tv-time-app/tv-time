@@ -322,13 +322,11 @@ impl App {
             }
             Section::Downloads => {
                 body = body
-                    .push(self.client_fields().spacing(14))
+                    .push(row![action(lang.label("Open downloads"),Some(Msg::Go(Page::Downloads)),FIRE),
+                            ghost("External client",Msg::Go(Page::Transfers))].spacing(10))
+                    .push(note("TV Time downloads files directly. Change the folder, speed limits and seeding in Downloads → Options."))
                     .push(line())
-                    .push(action(
-                        lang.label("Open downloads"),
-                        Some(Msg::Go(Page::Transfers)),
-                        FIRE,
-                    ));
+                    .push(self.client_fields().spacing(14));
             }
             Section::Sync => body = body.push(self.connections()),
         }

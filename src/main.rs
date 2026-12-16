@@ -4,6 +4,10 @@ mod artwork;
 mod charts;
 mod desktop;
 mod discover;
+mod download_choice;
+#[cfg(test)]
+mod download_e2e;
+mod downloads;
 mod genres;
 mod locale;
 mod media;
@@ -70,9 +74,10 @@ fn main() -> iced::Result {
             min_size: Some(Size::new(820., 590.)),
             ..Default::default()
         })
-        .subscription(|_| {
+        .subscription(|app| {
             Subscription::batch([
                 desktop::subscription(),
+                app.downloads.subscription(),
                 iced::system::theme_changes().map(Msg::SystemMode),
                 iced::time::every(std::time::Duration::from_secs(60)).map(|_| Msg::Tick),
                 iced::time::every(std::time::Duration::from_secs(10))
@@ -90,6 +95,7 @@ enum Page {
     Library,
     Discover,
     Transfers,
+    Downloads,
     Media,
 }
 
@@ -103,6 +109,7 @@ enum WatchFilter {
 
 #[derive(Clone, Debug)]
 enum Msg {
+    Download(Box<downloads::Event>),
     Week(bool),
     SearchFocus,
     Preview(u64, u64),
@@ -215,6 +222,7 @@ struct App {
     rotation: usize,
     backups: backups::Backups,
     services: integrations::Services,
+    downloads: downloads::Downloads,
     store: Option<Store>,
     library: Library,
     client: Result<reqwest::Client, String>,
@@ -483,6 +491,7 @@ impl App {
             rotation: 0,
             genres: genres::Genres::load(store.as_ref()),
             backups: backups::Backups::load(store.as_ref()),
+            downloads: downloads::Downloads::new(store.as_ref()),
             store,
             library,
             error,
@@ -722,6 +731,7 @@ impl App {
                 }
             }
             Msg::Chart(e) => return self.chart_event(e),
+            Msg::Download(e) => return self.download_event(*e),
             Msg::Service(e) => return self.service(*e),
             Msg::Resize(size) => return self.desktop_resize(size),
             Msg::Desktop(e) => return self.desktop_event(*e),

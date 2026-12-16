@@ -9,6 +9,7 @@ pub fn native() -> bool {
     }
 }
 mod connections;
+mod downloads;
 mod finder;
 mod gallery;
 mod glass;
@@ -230,6 +231,7 @@ impl App {
         }
         let main = match self.page {
             Page::Media => self.media_view(),
+            Page::Downloads => self.downloads_view(),
             Page::Library | Page::Discover => self.gallery(),
             Page::Transfers => self.transfers(),
             _ if self.backlog => self.backlog_view(),

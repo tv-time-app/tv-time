@@ -156,7 +156,6 @@ pub enum Event {
     AutoCheck(bool),
     Install,
     Installed(Result<(), String>),
-    Nazel,
     Checked(Result<Option<String>, String>),
     Releases,
 }
@@ -250,6 +249,16 @@ impl App {
         }
     }
 
+    pub fn download_notice(&self, count: usize) -> Task<Msg> {
+        if !self.desktop.prefs.transfers {
+            return Task::none();
+        }
+        alerts::send(if count == 1 {
+            "Download complete.".into()
+        } else {
+            format!("{count} downloads complete.")
+        })
+    }
     pub fn transfer_notice(&self, count: usize) -> Task<Msg> {
         if count == 0 || !self.desktop.prefs.transfers {
             return Task::none();
@@ -373,9 +382,6 @@ impl App {
                         .unwrap_or_default()
                     });
                 }
-            }
-            Event::Nazel if open::that_detached("https://nazel.vercel.app").is_err() => {
-                desktop.update_status = "Visit https://nazel.vercel.app".into();
             }
             Event::AutoInstall(on) => {
                 desktop.prefs.auto_install = on;
@@ -505,7 +511,7 @@ impl App {
             panel = panel.push(control("View releases".into(), Event::Releases));
         }
 
-        panel.push(text("Nazel for Mac").size(17)).push(text("Set Nazel as your default app for magnet links and .torrent files to open results in Nazel.").size(14).color(p.muted)).push(control("Get Nazel".into(),Event::Nazel)).into()
+        panel.into()
     }
     pub fn desktop_settings(&self) -> Element<'_, Msg> {
         let d = &self.desktop;

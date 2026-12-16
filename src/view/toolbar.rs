@@ -196,6 +196,7 @@ impl App {
                 .align_y(Center)
                 .spacing(if self.window.width < 980. { 1 } else { 4 });
         match self.page {
+            Page::Downloads => {}
             Page::Schedule if !self.backlog => {}
             Page::Schedule => {
                 tools = tools.push(tool(
@@ -324,6 +325,7 @@ impl App {
         ]
         .spacing(if compact { 0 } else { 4 });
         let right: Ui = match self.page {
+            Page::Downloads => space().width(0).into(),
             Page::Media | Page::Transfers
                 if self.page == Page::Media || !self.services.show_source =>
             {
@@ -361,10 +363,23 @@ impl App {
             space().width(Fill),
             container(tabs).padding(3).style(glass::chrome).id("tabs"),
             container(
-                container(row![right, gear].align_y(Center))
-                    .padding(2)
-                    .id("tools-glass")
-                    .style(glass::chrome)
+                container(
+                    row![
+                        right,
+                        self.top_icon(
+                            "downloads-button",
+                            "Downloads",
+                            DL,
+                            self.page == Page::Downloads,
+                            Some(Msg::Go(Page::Downloads))
+                        ),
+                        gear
+                    ]
+                    .align_y(Center)
+                )
+                .padding(2)
+                .id("tools-glass")
+                .style(glass::chrome)
             )
             .align_right(Fill)
         ]
