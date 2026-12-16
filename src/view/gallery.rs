@@ -4,7 +4,7 @@ use iced::widget::column;
 const GUTTER: f32 = 18.;
 const SCROLL_SPACE: f32 = 12.;
 const COVER_RATIO: f32 = 1.5;
-const COVER_RADIUS: f32 = 20.;
+const COVER_RADIUS: f32 = 24.;
 const TITLE_SIZE: f32 = 15.;
 const CAPTION_SIZE: f32 = 13.;
 const LABEL_GAP: f32 = 3.;
@@ -12,6 +12,12 @@ const COVER_GAP: f32 = 9.;
 
 impl App {
     pub(super) fn gallery(&self) -> Ui<'_> {
+        if self.page == Page::Library
+            && self.watch_filter == WatchFilter::Unwatched
+            && !self.library.shows.is_empty()
+        {
+            return self.queue_view();
+        }
         if self.page == Page::Discover && self.charts.visible {
             return responsive(move |size| self.movie_grid(size)).into();
         }
@@ -214,6 +220,17 @@ impl App {
                     caption,
                     Some(Msg::Select(show.id)),
                 );
+                let base: Ui = if total > 0 {
+                    stack![
+                        base,
+                        container(progress_ring(watched, total))
+                            .padding(iced::Padding::default().top(cover_width * COVER_RATIO + 13.))
+                            .align_right(Fill)
+                    ]
+                    .into()
+                } else {
+                    base
+                };
                 grid = grid.push(hover(
                     base,
                     self.series_actions(
@@ -228,6 +245,85 @@ impl App {
         }
 
         let mut body = column![].width(Fill).spacing(18);
+        if discover && self.query.is_empty() && !self.library.hide_art {
+            let height = (width * 0.275).min(size.height * 0.48);
+            if let Some(hit) = self
+                .results
+                .iter()
+                .flatten()
+                .find(|h| self.browse.genre.as_deref().is_none_or(|g| h.has_genre(g)))
+            {
+                let saved = hit.saved_id(&self.library);
+                let message = saved
+                    .map(Msg::Select)
+                    .unwrap_or_else(|| Msg::Load(hit.id, hit.name.clone()));
+                let bg_image: Ui =
+                    if let Some((_, handle)) = self.hero.as_ref().filter(|(id, _)| *id == hit.id) {
+                        image(handle.clone())
+                            .width(Fill)
+                            .height(height)
+                            .border_radius(24)
+                            .content_fit(ContentFit::Cover)
+                            .into()
+                    } else {
+                        skeleton(Fill, height, 24.)
+                    };
+                let overlay = container(
+                    row![
+                        column![
+                            button(
+                                text(hit.name.clone())
+                                    .font(SEMIBOLD)
+                                    .size(24)
+                                    .color(Color::WHITE)
+                            )
+                            .padding(0)
+                            .style(button::text)
+                            .on_press_maybe((!self.pending).then_some(message.clone())),
+                            text(hit.description()).size(13).color(Color::WHITE)
+                        ]
+                        .spacing(5)
+                        .width(Fill),
+                        action(
+                            if saved.is_some() {
+                                "In library"
+                            } else {
+                                "Follow"
+                            },
+                            (!self.pending).then_some(message),
+                            FIRE
+                        )
+                    ]
+                    .align_y(Center),
+                )
+                .align_bottom(height)
+                .padding(24)
+                .width(Fill)
+                .style(|_| {
+                    container::Style::default()
+                        .background(
+                            iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                                .add_stop(0., Color::TRANSPARENT)
+                                .add_stop(1., Color::BLACK.scale_alpha(0.8)),
+                        )
+                        .border(iced::border::rounded(24))
+                });
+                body = body
+                    .push(stack![bg_image, overlay].height(height).width(Fill))
+                    .push(
+                        text(if self.metadata.trending {
+                            "Trending now"
+                        } else {
+                            "New this week"
+                        })
+                        .font(SEMIBOLD)
+                        .size(16),
+                    );
+            } else if waiting {
+                body = body.push(skeleton(Fill, height, 24.));
+            }
+        }
+
         if !discover && self.genres.loading() && self.browse.library_genre.is_some() {
             body = body.push(skeleton(Fill, 4, 2.));
         }
@@ -313,6 +409,7 @@ fn empty_library<'a>(lang: Language) -> Ui<'a> {
     ),]
     .spacing(10);
     let introduction = column![
+        title("Your library is empty").size(26),
         note(lang.label("Add a show or import your history in Settings.")),
         choices,
     ]
@@ -374,7 +471,7 @@ fn tile<'a>(
             }
         }
     };
-    let short = truncate(name, (width / 8.4).floor() as usize);
+    let short = single_line(name, width - 27., TITLE_SIZE, SEMIBOLD);
     let info = column![
         text(short.clone())
             .font(SEMIBOLD)
@@ -418,6 +515,20 @@ fn tile<'a>(
     }
 }
 
+pub(super) fn progress_ring(seen: usize, total: usize) -> Svg<'static> {
+    let fraction = seen as f32 / total.max(1) as f32;
+    let arc = fraction * 62.832;
+    let xml = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4"><circle cx="12" cy="12" r="10" opacity=".2"/><circle cx="12" cy="12" r="10" transform="rotate(-90 12 12)" stroke-dasharray="{arc} 63"/></svg>"#
+    );
+    svg(svg::Handle::from_memory(xml.into_bytes()))
+        .width(22)
+        .height(22)
+        .style(|t, _| svg::Style {
+            color: Some(Colors::of(t).ink),
+        })
+}
+
 fn gallery_geometry(width: f32, lang: Language, list: bool) -> (f32, f32, f32) {
     let compact = width
         < if lang == Language::English {
@@ -425,12 +536,12 @@ fn gallery_geometry(width: f32, lang: Language, list: bool) -> (f32, f32, f32) {
         } else {
             1170.
         };
-    let inset = if compact { 14. } else { 20. };
+    let inset = if compact { 16. } else { 32. };
     let available = (width - inset * 2. - SCROLL_SPACE).max(1.);
     let columns = if list {
         1.
     } else {
-        ((available + GUTTER) / 156.).floor().max(1.)
+        ((available + GUTTER) / 185.).floor().max(1.)
     };
     let cover_width = (available + GUTTER) / columns - GUTTER;
     (inset, columns, cover_width)
@@ -808,7 +919,7 @@ mod tests {
                                 .any(|m| matches!(m, Msg::GenreMenu(true)))
                         );
                     } else {
-                        sim.click(Id::new("watch-filter")).unwrap();
+                        sim.click("To watch").unwrap();
                         assert!(
                             sim.into_messages()
                                 .any(|m| matches!(m, Msg::WatchFilter(WatchFilter::Unwatched)))

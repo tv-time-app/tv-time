@@ -315,3 +315,70 @@ mod tests {
         assert!(!request().await);
     }
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct Scene {
+    pub summary: String,
+    pub url: Option<String>,
+    pub image: Option<iced::widget::image::Handle>,
+}
+
+pub(crate) async fn episode_scene(
+    client: Client,
+    id: u64,
+    tvdb: Option<u64>,
+    season: u32,
+    number: Option<u32>,
+    art: bool,
+) -> Option<Scene> {
+    let number = number?;
+    let maze = if id < TRAKT_BASE {
+        id
+    } else {
+        let tvdb = tvdb.filter(|v| (1..TRAKT_BASE).contains(v))?;
+        pace(2, true).await;
+        let hit: provider::Hit = provider::fetch(
+            client
+                .get(format!("{TVMAZE}/lookup/shows"))
+                .query(&[("thetvdb", tvdb)]),
+        )
+        .await
+        .ok()?;
+        if hit.tvdb() != Some(tvdb) {
+            return None;
+        }
+        hit.id
+    };
+    pace(1, true).await;
+    let data: serde_json::Value = provider::fetch(
+        client
+            .get(format!("{TVMAZE}/shows/{maze}/episodebynumber"))
+            .query(&[("season", season), ("number", number)]),
+    )
+    .await
+    .ok()?;
+    let url = data["url"]
+        .as_str()
+        .filter(|s| s.starts_with("https://www.tvmaze.com/episodes/"))
+        .map(String::from);
+    let summary = data["summary"]
+        .as_str()
+        .map(|s| {
+            scraper::Html::parse_fragment(s)
+                .root_element()
+                .text()
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let mut image = None;
+    if art && let Some(src) = data["image"]["original"].as_str() {
+        image = provider::picture(client, src.to_owned())
+            .await
+            .map(iced::widget::image::Handle::from_bytes);
+    }
+    Some(Scene {
+        url,
+        summary,
+        image,
+    })
+}

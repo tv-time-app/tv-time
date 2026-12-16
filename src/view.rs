@@ -1,6 +1,17 @@
+pub fn native() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::native_glass::ready()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
 mod connections;
 mod finder;
 mod gallery;
+mod glass;
 mod inspector;
 mod toolbar;
 mod typography;
@@ -222,6 +233,7 @@ impl App {
             Page::Library | Page::Discover => self.gallery(),
             Page::Transfers => self.transfers(),
             _ if self.backlog => self.backlog_view(),
+            _ if self.week.is_some() => self.week_board(),
             _ => self.calendar(),
         };
         let mut content = column![].height(Fill).width(Fill);
@@ -246,14 +258,54 @@ impl App {
         }
         let modal = self.settings;
         let blocked = modal.is_some() || self.services.finder.is_some();
-        let workspace: Ui<'_> = column![self.toolbar(), content.push(split)].into();
+        let workspace: Ui<'_> =
+            column![self.toolbar(), self.page_header(), content.push(split)].into();
         let mut layers = stack![
-            self.background(),
+            if native() {
+                let p = self.colors();
+                column![
+                    space().height(if self.window.width < 980. { 103 } else { 116 }),
+                    container(self.background())
+                        .width(Fill)
+                        .height(Fill)
+                        .style(move |_| bg(p.paper))
+                ]
+                .into()
+            } else {
+                self.background()
+            },
             workspace.map(move |msg| { if blocked { Msg::Redraw } else { msg } })
         ]
         .width(Fill)
         .height(Fill)
         .clip(true);
+        if self.page == Page::Schedule
+            && !blocked
+            && self.preview.is_none()
+            && let Some((_, _, marks)) = self.undo_watch.first()
+        {
+            let toast = container(
+                row![
+                    text(if marks.watched_at.is_none() {
+                        "Marked watched"
+                    } else {
+                        "Marked unwatched"
+                    })
+                    .size(14),
+                    ghost("Undo", Msg::UndoWatch)
+                ]
+                .spacing(14)
+                .align_y(Center),
+            )
+            .padding([4, 14])
+            .style(glass::surface);
+            layers = layers.push(
+                container(opaque(toast))
+                    .center_x(Fill)
+                    .align_bottom(Fill)
+                    .padding(18),
+            );
+        }
         if self.browse.menu && modal.is_none() {
             layers = layers
                 .push(opaque(
@@ -261,9 +313,16 @@ impl App {
                 ))
                 .push(
                     container(opaque(self.genre_menu(self.window.height - 74.)))
-                        .padding(iced::Padding::default().right(220).top(48))
+                        .padding(
+                            iced::Padding::default()
+                                .right(if self.window.width < 980. { 180. } else { 276. })
+                                .top(102),
+                        )
                         .align_right(Fill),
                 );
+        }
+        if !blocked && let Some(panel) = self.episode_overlay() {
+            layers = layers.push(panel);
         }
         if blocked {
             let shade = Color::BLACK.scale_alpha(if self.colors().dark { 0.58 } else { 0.22 });

@@ -249,8 +249,8 @@ fn appearance_month_and_library_controls() {
     snapshot(&app, "appearance");
     click(&mut app, "Close");
     snapshot(&app, "light");
-    for id in ["previous", "next", "today", "month", "week"] {
-        assert!(render(&app).find(iced::widget::Id::new(id)).is_err());
+    for id in ["previous", "next"] {
+        assert!(render(&app).find(iced::widget::Id::new(id)).is_ok());
     }
     let _ = app.update(Msg::Month(1));
     assert_eq!(app.start.month(), 6);
@@ -487,21 +487,21 @@ fn library_watch_button_combines_with_search_and_counts_the_whole_library() {
         assert!(library.find(removed).is_err());
     }
     drop(library);
-    click_icon(&mut app, "watch-filter");
+    click(&mut app, "To watch");
     assert_eq!(app.visible_shows().len(), 3);
     let _ = app.update(Msg::Filter("   bLuE  ".into()));
     assert_eq!(app.visible_shows()[0].id, 1);
     assert!(render(&app).find("5 shows").is_err());
-    click_icon(&mut app, "watch-filter");
+    click(&mut app, "Up to date");
     assert!(app.visible_shows().is_empty());
     click(&mut app, "Clear filter");
     assert_eq!(app.visible_shows().len(), 5);
-    click_icon(&mut app, "watch-filter");
-    click_icon(&mut app, "watch-filter");
+    click(&mut app, "To watch");
+    click(&mut app, "Up to date");
     assert_eq!(app.visible_shows().len(), 1);
     assert_eq!(app.visible_shows()[0].id, 0);
     snapshot(&app, "library-watched");
-    click_icon(&mut app, "watch-filter");
+    click(&mut app, "All");
     assert_eq!(app.visible_shows().len(), 5);
 }
 
@@ -893,7 +893,7 @@ fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
                 .visible_bounds()
                 .unwrap();
             assert!((tabs.center_x() - width / 2.).abs() < 1.);
-            assert!(settings.x + settings.width < tabs.x);
+            assert!(settings.x > tabs.x + tabs.width);
             assert!(settings.x + settings.width <= width);
         }
     }
@@ -1055,4 +1055,38 @@ async fn live_calendar_wallpaper_themes() {
         app.display.appearance = mode;
         snapshot(&app, name);
     }
+}
+
+#[test]
+fn glass_week_preview_and_batch_undo() {
+    let (_dir, mut app) = fixture();
+    app.window = Size::new(1280., 860.);
+    click(&mut app, "Week");
+    assert!(app.week.is_some());
+    snapshot(&app, "week");
+    let date = app.week_start();
+    click_icon(&mut app, "next");
+    assert_eq!(app.week_start(), date + chrono::Days::new(7));
+    click_icon(&mut app, "previous");
+    assert_eq!(app.week_start(), date);
+    let _ = app.update(Msg::Preview(0, 1));
+    snapshot(&app, "preview");
+    click_icon(&mut app, "close-episode");
+    assert!(app.preview.is_none());
+    click(&mut app, "Month");
+    assert!(app.week.is_none());
+    click(&mut app, "Library");
+    click(&mut app, "To watch");
+    let _ = app.update(Msg::SelectWatch(0, 1));
+    let _ = app.update(Msg::SelectWatch(1, 1));
+    snapshot(&app, "queue");
+    click(&mut app, "Mark watched");
+    assert_eq!(app.undo_watch.len(), 2);
+    click(&mut app, "Undo");
+    assert!(
+        app.library.show(0).unwrap().episodes[0]
+            .marks
+            .watched_at
+            .is_none()
+    );
 }

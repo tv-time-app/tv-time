@@ -74,7 +74,7 @@ impl App {
         .into()
     }
 
-    fn top_search(&self) -> Ui<'_> {
+    pub(super) fn top_search(&self) -> Ui<'_> {
         let lang = self.display.language;
         let services = &self.services;
         let (id, placeholder, query, edit, submit): (_, _, _, fn(String) -> Msg, _) =
@@ -169,16 +169,16 @@ impl App {
         }
         container(field)
             .padding(iced::Padding::default().left(10).right(6).top(1).bottom(1))
-            .max_width(200)
+            .max_width(240)
             .width(Fill)
-            .style(|t| {
-                let p = Colors::of(t);
-                bg(p.ink.scale_alpha(0.065)).border(
-                    iced::border::rounded(12)
-                        .color(p.ink.scale_alpha(0.05))
-                        .width(1),
-                )
-            })
+            .id(
+                if self.page == Page::Library || self.page == Page::Discover {
+                    "field-glass"
+                } else {
+                    "inline-field"
+                },
+            )
+            .style(glass::chrome)
             .into()
     }
     fn index_search(&self) -> Option<Msg> {
@@ -186,7 +186,7 @@ impl App {
         (!s.job_pending && !s.searching && s.source.configured() && !s.term.trim().is_empty())
             .then(|| msg(Service::Search))
     }
-    fn top_actions(&self) -> Ui<'_> {
+    pub(super) fn top_actions(&self) -> Ui<'_> {
         let lang = self.display.language;
         let tool = |id, label: &str, path, active, event| {
             self.top_icon(id, label, path, active, Some(event))
@@ -196,24 +196,7 @@ impl App {
                 .align_y(Center)
                 .spacing(if self.window.width < 980. { 1 } else { 4 });
         match self.page {
-            Page::Schedule if !self.backlog => {
-                tools = tools.push(
-                    button(
-                        row![
-                            text(lang.month(self.start))
-                                .font(SEMIBOLD)
-                                .size(14)
-                                .wrapping(text::Wrapping::None),
-                            icon("M6 9L12 15L18 9").width(13).height(13)
-                        ]
-                        .align_y(Center)
-                        .spacing(5),
-                    )
-                    .padding([7, 8])
-                    .on_press(Msg::ChooseMonth)
-                    .style(|t, s| paint(t, CLEAR, s)),
-                );
-            }
+            Page::Schedule if !self.backlog => {}
             Page::Schedule => {
                 tools = tools.push(tool(
                     "back",
@@ -224,27 +207,7 @@ impl App {
                 ))
             }
             Page::Library | Page::Discover => {
-                if self.page == Page::Library {
-                    let current = self.watch_filter;
-                    let icon = match current {
-                        WatchFilter::All => "M3 6H21M6 12H18M9 18H15",
-                        WatchFilter::Unwatched => "M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12",
-                        WatchFilter::Watched => "M20 6L9 17L4 12",
-                    };
-                    let hint = format!(
-                        "{}  ·  {} → {}",
-                        lang.shows(self.library.shows.len()),
-                        lang.label(current.label()),
-                        lang.label(current.next().label())
-                    );
-                    tools = tools.push(tool(
-                        "watch-filter",
-                        &hint,
-                        icon,
-                        current != WatchFilter::All,
-                        Msg::WatchFilter(current.next()),
-                    ));
-                } else {
+                if self.page == Page::Discover {
                     if !self.services.client_id.trim().is_empty() {
                         let (label, go) = if self.metadata.trending && !self.charts.visible {
                             (
@@ -340,38 +303,8 @@ impl App {
     }
     pub(super) fn toolbar(&self) -> Ui<'_> {
         let lang = self.display.language;
-        let p = self.colors();
         let compact = self.window.width < 980.;
-        let tab = |label: &'static str, active: bool, go| {
-            let caption = text(lang.label(label))
-                .font(SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None)
-                .size(if compact { 12 } else { 14 });
-            button(container(caption).center_y(32))
-                .padding([0, if compact { 9 } else { 15 }])
-                .on_press(go)
-                .style(move |_, state| {
-                    let fill = match state {
-                        button::Status::Pressed => p.ink.scale_alpha(0.24),
-                        _ if active => p.ink,
-                        button::Status::Hovered => p.ink.scale_alpha(0.10),
-                        _ => Color::TRANSPARENT,
-                    };
-                    button::Style {
-                        text_color: if active && state != button::Status::Pressed {
-                            p.paper
-                        } else if state == button::Status::Active {
-                            p.muted
-                        } else {
-                            p.ink
-                        },
-                        border: iced::border::rounded(18),
-                        ..Default::default()
-                    }
-                    .with_background(fill)
-                })
-        };
+        let tab = |label: &'static str, active, go| glass::segment(lang.label(label), active, go);
         let tabs = row![
             tab(
                 "Calendar",
@@ -390,52 +323,50 @@ impl App {
             ),
         ]
         .spacing(if compact { 0 } else { 4 });
-        // Leave clear space for the native traffic lights at every UI zoom.
-        let inset = if cfg!(target_os = "macos") {
-            (69. / self.desktop_scale() - 12.).max(0.)
-        } else {
-            16.
-        };
-        let right: Ui = if self.page == Page::Media
-            || self.page == Page::Transfers && !self.services.show_source
-        {
-            self.top_actions()
-        } else {
-            let reserved = match self.page {
-                Page::Schedule if !self.backlog => {
-                    measure(&lang.month(self.start), 14., SEMIBOLD).ceil() + 34.
-                }
-                _ => {
-                    let count = match self.page {
-                        Page::Schedule => 1,
-                        Page::Library => 2,
-                        Page::Discover => {
-                            2 + usize::from(!self.services.client_id.trim().is_empty())
-                        }
-                        Page::Transfers => 4,
-                        Page::Media => unreachable!(),
-                    };
-                    let gap = if compact { 1 } else { 4 };
-                    (count * 32 + (count - 1) * gap) as f32
-                }
-            };
-            container(
-                row![self.top_actions(), self.top_search()]
-                    .spacing(8)
-                    .align_y(Center),
-            )
-            .max_width(208. + reserved)
-            .width(Fill)
-            .into()
+        let right: Ui = match self.page {
+            Page::Media | Page::Transfers
+                if self.page == Page::Media || !self.services.show_source =>
+            {
+                self.top_actions()
+            }
+            Page::Transfers => row![
+                self.top_actions(),
+                container(self.top_search()).width(if compact { 100 } else { 170 })
+            ]
+            .into(),
+            _ if self.backlog => self.top_actions(),
+            Page::Schedule if self.search_open || !self.calendar_filter.is_empty() => row![
+                container(self.top_search()).width(if compact { 142 } else { 196 }),
+                self.top_icon(
+                    "hide-search",
+                    "Close search",
+                    "M6 6L18 18M18 6L6 18",
+                    false,
+                    Some(Msg::SearchFocus)
+                )
+            ]
+            .align_y(Center)
+            .into(),
+            _ => self.top_icon(
+                "focus-search",
+                "Search",
+                LENS,
+                false,
+                Some(Msg::SearchFocus),
+            ),
         };
         let gear=self.top_icon("settings",lang.label("Settings"),
         "M9.5 2H14.5L15 5L17 6L20 5L22 9L19.5 11V13L22 15L20 19L17 18L15 19L14.5 22H9.5L9 19L7 18L4 19L2 15L4.5 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
         let bar = row![
-            container(gear)
-                .width(Fill)
-                .padding(iced::Padding::default().left(inset).right(10)),
-            container(tabs).id("tabs"),
-            container(right).align_right(Fill)
+            space().width(Fill),
+            container(tabs).padding(3).style(glass::chrome).id("tabs"),
+            container(
+                container(row![right, gear].align_y(Center))
+                    .padding(2)
+                    .id("tools-glass")
+                    .style(glass::chrome)
+            )
+            .align_right(Fill)
         ]
         .align_y(Center)
         .height(48)

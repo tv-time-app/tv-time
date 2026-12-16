@@ -33,7 +33,7 @@ fn listings<'a>(entries: &[(&'a Show, &'a Episode)], group: bool) -> Vec<Listing
 }
 
 fn event_slots(height: f32, weeks: usize, error: bool) -> usize {
-    let cell = (height - 104. - if error { 56. } else { 0. }) / weeks as f32;
+    let cell = (height - 160. - if error { 56. } else { 0. }) / weeks as f32;
     ((cell - 35.) / 23.).clamp(1., 14.) as usize
 }
 fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
@@ -114,7 +114,11 @@ impl App {
             .width(Fill)
             .padding([2, 5])
             .clip(true)
-            .on_press(Msg::Pick(date))
+            .on_press(if line.count > 1 {
+                Msg::Pick(date)
+            } else {
+                Msg::Preview(show.id, ep.id)
+            })
             .style(move |_, s| region(p, s, 7.));
         let details = if line.count > 1 {
             format!("{}\n{}  ·  {air}", show.name, lang.episodes(line.count))
@@ -158,7 +162,17 @@ impl App {
             });
             strip = strip.push(self.hint(btn, hint.into()));
         }
-        strip.align_y(Center).height(22).into()
+        container(strip.align_y(Center).height(22))
+            .width(Fill)
+            .style(move |_| {
+                bg(if checked {
+                    Color::TRANSPARENT
+                } else {
+                    p.card.scale_alpha(0.92)
+                })
+                .border(iced::border::rounded(8))
+            })
+            .into()
     }
     pub(super) fn calendar(&self) -> Ui<'_> {
         let lang = self.display.language;
@@ -286,7 +300,7 @@ impl App {
                 if i > 0 {
                     week = week.push(
                         container(space().width(1).height(Fill))
-                            .style(move |_| bg(p.ink.scale_alpha(0.075))),
+                            .style(move |_| bg(Color::TRANSPARENT)),
                     );
                 }
                 week = week.push(cell);
@@ -418,7 +432,7 @@ mod tests {
                 sim.simulate(simulator::click());
                 assert!(matches!(
                     &sim.into_messages().collect::<Vec<_>>()[..],
-                    [Msg::Pick(_)]
+                    [Msg::Preview(3, _)]
                 ));
                 let mut sim = render();
                 let col_width = (app.window.width - 40. - 6.) / 7.;

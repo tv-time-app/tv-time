@@ -5007,7 +5007,7 @@ dependencies = [
 
 [[package]]
 name = "tv-time"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "bendy",
@@ -5021,6 +5021,7 @@ dependencies = [
  "image",
  "keyring",
  "libc",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "open",
  "quick-xml 0.39.4",

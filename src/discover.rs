@@ -294,6 +294,29 @@ impl App {
                 ))
             })
             .collect();
+        let mut jobs = jobs;
+        if self.query.is_empty()
+            && let Some(h) = self
+                .results
+                .iter()
+                .flatten()
+                .find(|h| self.browse.genre.as_deref().is_none_or(|g| h.has_genre(g)))
+            && self.hero.as_ref().is_none_or(|(id, _)| *id != h.id)
+            && let Some(store) = &self.store
+        {
+            let id = h.id;
+            let tvdb = h.tvdb();
+            let dir = store.dir.clone();
+            let client = client.clone();
+            jobs.push(Task::perform(
+                async move {
+                    let path = dir.join(format!("backdrop-{id}.jpg"));
+                    artwork::load(client, dir, id, tvdb, None, true).await;
+                    std::fs::read(path).ok()
+                },
+                move |bytes| Msg::Hero(token, id, bytes),
+            ));
+        }
         Task::batch(jobs)
     }
     pub fn load_next(&mut self, limit: usize) -> Task<Msg> {

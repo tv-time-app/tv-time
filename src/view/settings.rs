@@ -50,8 +50,7 @@ impl App {
                 "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 11V16M12 8V8.1",
             ),
         ];
-        let mut rail =
-            column![container(title(lang.label("Settings")).size(21)).padding([10, 10])].spacing(4);
+        let mut rail = column![].spacing(2);
         let mut heading = "";
         for (section, name, path) in sections {
             let active = page == section;
@@ -72,7 +71,7 @@ impl App {
             rail = rail.push(
                 button(label)
                     .width(Fill)
-                    .padding([11, 10])
+                    .padding([8, 10])
                     .on_press(Msg::Setting(section))
                     .style(move |_, state| {
                         let alpha = match state {
@@ -91,7 +90,7 @@ impl App {
             );
         }
         let header = row![
-            title(heading).size(20).width(Fill),
+            title(heading).size(23).width(Fill),
             ghost(lang.label("Close"), Msg::DismissSettings).padding([10, 8])
         ]
         .align_y(Center);
@@ -116,24 +115,28 @@ impl App {
                         .padding(0)
                         .style(move |_, state| {
                             let base = if selected {
-                                p.ink
+                                p.ink.scale_alpha(0.14)
                             } else if state == button::Status::Hovered {
                                 p.line
                             } else {
                                 Color::TRANSPARENT
                             };
                             button::Style {
-                                text_color: if selected { p.paper } else { p.ink },
-                                border: iced::border::rounded(8),
+                                text_color: p.ink,
+                                border: iced::border::rounded(99),
                                 ..Default::default()
                             }
                             .with_background(base)
                         }),
                     );
                 }
-                let modes = container(modes)
-                    .padding(3)
-                    .style(move |_| bg(p.control).border(iced::border::rounded(11)));
+                let modes = container(modes).padding(3).style(glass::surface);
+                let modes = row![
+                    note("Theme"),
+                    space().width(Fill),
+                    container(modes).width(276)
+                ]
+                .align_y(Center);
                 let language = row![
                     text(lang.label("Interface language")).size(15).width(Fill),
                     pick_list(Language::ALL, Some(lang), |v| Msg::Display(
@@ -146,31 +149,31 @@ impl App {
                 .align_y(Center)
                 .padding([0, 6]);
                 body = body.push(modes).push(language).push(line()).push(
-                    toggler(!self.library.hide_art)
-                        .label(lang.label("Show artwork"))
-                        .text_size(15)
-                        .on_toggle(Msg::ArtworkEnabled),
+                    row![
+                        text(lang.label("Show artwork")).size(14).width(Fill),
+                        toggler(!self.library.hide_art).on_toggle(Msg::ArtworkEnabled)
+                    ]
+                    .align_y(Center),
                 );
                 if !self.library.hide_art {
                     body = body.push(
-                        column![
-                            row![
-                                text(lang.label("Artwork intensity")).size(15),
-                                space().width(Fill),
-                                meta(format!("{}%", self.display.intensity))
-                            ],
+                        row![
+                            text(lang.label("Artwork intensity")).size(14).width(Fill),
                             slider(0..=55, self.display.intensity, |v| Msg::Display(
                                 Change::Intensity(v)
                             ))
+                            .width(240)
                         ]
-                        .spacing(10),
+                        .align_y(Center),
                     );
                     if self.display.intensity > 0 {
                         body = body.push(
-                            toggler(self.display.rotate)
-                                .label(lang.label("Rotate artwork"))
-                                .text_size(15)
-                                .on_toggle(|v| Msg::Display(Change::Rotate(v))),
+                            row![
+                                text(lang.label("Rotate artwork")).size(14).width(Fill),
+                                toggler(self.display.rotate)
+                                    .on_toggle(|v| Msg::Display(Change::Rotate(v)))
+                            ]
+                            .align_y(Center),
                         );
                     }
                 }
@@ -345,9 +348,12 @@ impl App {
         }
         let panel = row![
             container(rail)
-                .width(if lang == Language::English { 211 } else { 237 })
-                .padding(iced::Padding::default().top(18).left(14).right(14)),
-            container(space().width(1).height(Fill)).style(move |_| bg(p.line)),
+                .width(if lang == Language::English { 219 } else { 237 })
+                .padding([16, 8])
+                .height(Fill)
+                .style(
+                    move |_| bg(p.sheet).border(iced::border::rounded(16).width(1).color(p.line))
+                ),
             container(right.push(pane))
                 .width(Fill)
                 .height(Fill)
@@ -360,11 +366,12 @@ impl App {
                 )
         ];
         container(panel)
+            .padding(8)
             .id("settings-modal")
-            .width((self.window.width - 52.).min(788.))
-            .height((self.window.height - 80.).min(496.))
+            .width((self.window.width - 52.).min(744.))
+            .height((self.window.height - 80.).min(400.))
             .style(move |_| container::Style {
-                background: Some(p.sheet.into()),
+                background: Some(p.paper.into()),
                 border: iced::border::rounded(22).width(1).color(p.line),
                 shadow: iced::Shadow {
                     color: Color::BLACK.scale_alpha(0.25),

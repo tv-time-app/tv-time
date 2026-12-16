@@ -8,6 +8,8 @@ mod genres;
 mod locale;
 mod media;
 mod metadata;
+#[cfg(target_os = "macos")]
+mod native_glass;
 mod reconcile;
 mod rules;
 use appearance::{Appearance, Change, DisplayPrefs, Order};
@@ -39,8 +41,16 @@ fn main() -> iced::Result {
         .font(view::MONO_FONT)
         .title("TV Time")
         .theme(view::theme)
+        .style(|_, theme| {
+            let mut style = iced::theme::default(theme);
+            if view::native() {
+                style.background_color = iced::Color::TRANSPARENT;
+            }
+            style
+        })
         .scale_factor(App::desktop_scale)
         .window(iced::window::Settings {
+            transparent: cfg!(target_os = "macos"),
             icon: ::image::load_from_memory(include_bytes!("../assets/icon.png"))
                 .ok()
                 .and_then(|img| {
@@ -91,25 +101,20 @@ enum WatchFilter {
     Watched,
 }
 
-impl WatchFilter {
-    fn next(self) -> Self {
-        match self {
-            Self::All => Self::Unwatched,
-            Self::Unwatched => Self::Watched,
-            Self::Watched => Self::All,
-        }
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All shows",
-            Self::Unwatched => "Unwatched",
-            Self::Watched => "Watched",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Msg {
+    Week(bool),
+    SearchFocus,
+    Preview(u64, u64),
+    PreviewData(u64, u64, Option<artwork::Scene>),
+    OpenEpisode,
+    ClosePreview,
+    SelectWatch(u64, u64),
+    ApplyWatch,
+    UndoWatch,
+    ExpireUndo(u64),
+    ClearWatch,
+    Hero(u64, u64, Option<Vec<u8>>),
     Genres(genres::Event),
     TitlePress(bool),
     DragWindow,
@@ -185,6 +190,13 @@ enum Msg {
 }
 
 struct App {
+    week: Option<NaiveDate>,
+    search_open: bool,
+    preview: Option<(u64, u64)>,
+    scene: Option<artwork::Scene>,
+    selected_watch: std::collections::BTreeSet<(u64, u64)>,
+    undo_watch: Vec<(u64, u64, tv_time_core::Marks)>,
+    hero: Option<(u64, iced::widget::image::Handle)>,
     browse: discover::Browse,
     genres: genres::Genres,
     title_pressed: bool,
@@ -430,6 +442,13 @@ impl App {
         };
         let today = Local::now().date_naive();
         Self {
+            week: None,
+            search_open: false,
+            preview: None,
+            scene: None,
+            selected_watch: Default::default(),
+            undo_watch: vec![],
+            hero: None,
             services: integrations::Services {
                 client_id: std::env::var("TV_TIME_TRAKT_CLIENT_ID")
                     .ok()
@@ -504,6 +523,7 @@ impl App {
             self.error = Some(format!("Change was not saved. {e}"));
             return false;
         }
+        self.undo_watch.clear();
         self.library = next;
         self.services.revision += 1;
         self.error = None;
@@ -511,6 +531,8 @@ impl App {
     }
 
     fn cancel(&mut self) {
+        self.preview = None;
+        self.selected_watch.clear();
         self.request += 1;
         self.browse.waiting = false;
         self.browse.loading = false;
@@ -528,7 +550,33 @@ impl App {
         #[cfg(target_os = "macos")]
         let align = matches!(&msg, Msg::Resize(_))
             || matches!(&msg,Msg::Desktop(e) if matches!(**e, desktop::Event::Restore(..)|desktop::Event::Zoom(_)));
+        #[cfg(target_os = "macos")]
+        let layout = |app: &App| {
+            (
+                app.page,
+                app.backlog,
+                app.charts.visible,
+                app.search_open || !app.calendar_filter.is_empty(),
+                app.services.show_source,
+                app.colors().dark,
+                app.display.language,
+                app.desktop_scale(),
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let before = layout(self);
+        #[cfg(target_os = "macos")]
+        let refresh = align || matches!(msg, Msg::RealignLights);
         let task = self.handle_message(msg);
+        #[cfg(target_os = "macos")]
+        let task = if refresh || before != layout(self) {
+            Task::batch([
+                task,
+                native_glass::sync(self.desktop_scale(), self.colors().dark),
+            ])
+        } else {
+            task
+        };
         #[cfg(target_os = "macos")]
         if align || had_settings != self.settings.is_some() {
             return Task::batch([task, desktop::align_lights(self.desktop_scale())]);
@@ -537,8 +585,126 @@ impl App {
     }
     fn handle_message(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Hero(token, id, Some(bytes)) if self.request == token => {
+                self.hero = Some((id, iced::widget::image::Handle::from_bytes(bytes)))
+            }
+            Msg::SearchFocus => {
+                if self.page == Page::Schedule && !self.backlog {
+                    self.search_open = !self.search_open && self.calendar_filter.is_empty();
+                    if !self.search_open {
+                        self.calendar_filter.clear();
+                        return Task::none();
+                    }
+                }
+                return operation::focus(match self.page {
+                    Page::Library => "filter",
+                    Page::Discover if self.charts.visible => "chart-filter",
+                    Page::Discover => "search",
+                    _ => "calendar-filter",
+                });
+            }
+            Msg::Week(on) => {
+                self.day = None;
+                self.selection = None;
+                self.month_picker = None;
+                self.week = on.then_some(if self.start == self.today.with_day(1).unwrap() {
+                    self.today
+                } else {
+                    self.start
+                });
+                return self.week_images();
+            }
+            Msg::OpenEpisode => {
+                if let Some(scene) = &self.scene
+                    && let Some(url) = &scene.url
+                    && self.preview.is_some()
+                {
+                    let _ = open::that_detached(url);
+                }
+            }
+            Msg::PreviewData(id, e, scene) if self.preview == Some((id, e)) => self.scene = scene,
+            Msg::Preview(id, ep) => {
+                self.scene = None;
+                let data = if let (Ok(client), Some(item)) = (
+                    &self.client,
+                    self.library
+                        .show(id)
+                        .and_then(|s| s.episodes.iter().find(|e| e.id == ep)),
+                ) {
+                    Task::perform(
+                        artwork::episode_scene(
+                            client.clone(),
+                            id,
+                            self.library.tvdb.get(&id).copied(),
+                            item.season,
+                            item.number,
+                            !self.library.hide_art,
+                        ),
+                        move |v| Msg::PreviewData(id, ep, v),
+                    )
+                } else {
+                    Task::none()
+                };
+                self.preview = Some((id, ep));
+                return Task::batch([
+                    data,
+                    self.cover(id, true),
+                    self.metadata_event(metadata::Event::Details(id)),
+                ]);
+            }
+            Msg::ClosePreview => self.preview = None,
+            Msg::SelectWatch(id, ep) if !self.selected_watch.remove(&(id, ep)) => {
+                self.selected_watch.insert((id, ep));
+            }
+            Msg::ClearWatch => self.selected_watch.clear(),
+            Msg::ApplyWatch => {
+                let mut undo = vec![];
+                let chosen = self.selected_watch.clone();
+                let now = Utc::now();
+                if self.commit(|l| {
+                    for show in &mut l.shows {
+                        for ep in &mut show.episodes {
+                            if chosen.contains(&(show.id, ep.id))
+                                && ep.marks.watched_at.is_none()
+                                && ep.airs.is_some_and(|a| a <= now)
+                            {
+                                undo.push((show.id, ep.id, ep.marks.clone()));
+                                ep.marks.toggle(Toggle::Watched, l.paired, now);
+                            }
+                        }
+                    }
+                }) {
+                    self.selected_watch.clear();
+                    self.undo_watch = undo;
+                }
+            }
+            Msg::ExpireUndo(revision) if self.services.revision == revision => {
+                self.undo_watch.clear()
+            }
+            Msg::UndoWatch => {
+                let undo = self.undo_watch.clone();
+                if self.commit(|l| {
+                    for (id, e, marks) in undo {
+                        if let Some(ep) = l
+                            .shows
+                            .iter_mut()
+                            .find(|v| v.id == id)
+                            .and_then(|show| show.episodes.iter_mut().find(|ep| ep.id == e))
+                        {
+                            ep.marks = marks;
+                        }
+                    }
+                }) {
+                    self.undo_watch.clear();
+                }
+            }
+
             #[cfg(target_os = "macos")]
             Msg::RealignLights => return desktop::position_lights(self.desktop_scale()),
+            Msg::Key(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) if self.preview.is_some() && self.services.finder.is_none() => self.preview = None,
             Msg::TitlePress(pressed) => self.title_pressed = pressed,
             Msg::DragWindow if std::mem::take(&mut self.title_pressed) => {
                 return iced::window::oldest()
@@ -650,6 +816,7 @@ impl App {
                 }
                 let next = match key.as_ref() {
                     Key::Character(",") if modifiers.command() => Msg::Setting(view::Section::Home),
+                    Key::Named(Named::Escape) if self.preview.is_some() => Msg::ClosePreview,
                     Key::Named(Named::Escape) if self.charts.visible => {
                         Msg::Chart(charts::Event::Back)
                     }
@@ -697,9 +864,11 @@ impl App {
                     && let Some(date) = NaiveDate::from_ymd_opt(year, m, 1)
                 {
                     self.start = date;
+                    self.week = None;
                 }
             }
             Msg::WatchFilter(filter) => {
+                self.undo_watch.clear();
                 self.watch_filter = filter;
                 return self.update(Msg::Filter(self.filter.clone()));
             }
@@ -716,6 +885,8 @@ impl App {
                 return operation::snap_to("episodes", operation::RelativeOffset::START);
             }
             Msg::Filter(value) => {
+                self.undo_watch.clear();
+                self.selected_watch.clear();
                 self.selection = None;
                 self.confirming = false;
                 self.filter = value;
@@ -783,6 +954,7 @@ impl App {
                 });
             }
             Msg::Go(page) => {
+                self.undo_watch.clear();
                 if self.page == Page::Transfers && page != Page::Transfers {
                     self.services.leave_transfers();
                 }
@@ -808,7 +980,7 @@ impl App {
                     return Task::batch([load, operation::focus("search")]);
                 }
                 if page == Page::Schedule {
-                    return self.featured_art();
+                    return Task::batch([self.featured_art(), self.week_images()]);
                 }
                 if page == Page::Library {
                     return Task::batch([self.gallery_art(0), operation::focus("filter")]);
@@ -849,6 +1021,9 @@ impl App {
                 ]);
             }
             Msg::MonthHome => {
+                if self.week.is_some() {
+                    self.week = Some(self.today);
+                }
                 self.start = self.today.with_day(1).unwrap();
                 return self.update(Msg::Go(Page::Schedule));
             }
@@ -856,6 +1031,19 @@ impl App {
                 self.cancel();
                 self.page = Page::Schedule;
 
+                if let Some(day) = self.week {
+                    let d = if step == 0 {
+                        self.today
+                    } else {
+                        day.checked_add_signed(chrono::Duration::days(7 * i64::from(step)))
+                            .unwrap_or(day)
+                    };
+                    self.week = Some(d);
+                    self.start = d.with_day(1).unwrap();
+                    self.day = None;
+                    self.selection = None;
+                    return self.week_images();
+                }
                 self.start = match step {
                     0 => self.today.with_day(1).unwrap(),
                     1 if self.start.year() < 9999 || self.start.month() != 12 => {
@@ -1100,19 +1288,34 @@ impl App {
                 }
             }
             Msg::Toggle(show, id, action) => {
-                self.commit(|l| {
+                let mut before = None;
+                let saved = self.commit(|l| {
                     if let Some(e) = l
                         .shows
                         .iter_mut()
                         .find(|s| s.id == show)
                         .and_then(|s| s.episodes.iter_mut().find(|e| e.id == id))
                     {
+                        if matches!(action, Toggle::Watched) {
+                            before = Some((show, id, e.marks.clone()));
+                        }
                         e.marks.toggle(action, l.paired, Utc::now());
                         if matches!(action, Toggle::Downloaded) && !e.marks.downloaded {
                             l.transfers.retain(|_, pair| *pair != (show, id));
                         }
                     }
                 });
+                if saved
+                    && self.page == Page::Schedule
+                    && let Some(previous) = before
+                {
+                    self.undo_watch = vec![previous];
+                    let revision = self.services.revision;
+                    return Task::perform(
+                        async { tokio::time::sleep(std::time::Duration::from_secs(5)).await },
+                        move |_| Msg::ExpireUndo(revision),
+                    );
+                }
             }
             Msg::Pair(enabled) => {
                 self.commit(|l| l.paired = enabled);
