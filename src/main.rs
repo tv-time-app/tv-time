@@ -425,7 +425,6 @@ impl App {
         Self {
             services: integrations::Services {
                 client_id: std::env::var("TV_TIME_TRAKT_CLIENT_ID")
-                    .or_else(|_| std::env::var("AIRLUME_TRAKT_CLIENT_ID"))
                     .ok()
                     .or_else(|| {
                         store.as_ref().and_then(|s| {

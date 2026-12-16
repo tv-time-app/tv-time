@@ -56,7 +56,7 @@ pub(super) fn install() -> Result<TrayIcon, Box<dyn std::error::Error>> {
         &MenuItem::with_id(QUIT, "Quit TV Time", true, None),
     ])?;
     Ok(TrayIconBuilder::new()
-        .with_autosave_name("tv.airlume.desktop")
+        .with_autosave_name("app.tvtime.desktop")
         .with_tooltip("TV Time")
         .with_icon_templated(icon()?)
         .with_menu(Box::new(menu))

@@ -1,8 +1,11 @@
 //! Stable release checks and signed desktop updates.
 use reqwest::StatusCode;
 use serde::Deserialize;
-pub(super) const ENDPOINT: &str = "https://api.github.com/repos/7kylor/tv-time/releases/latest";
-pub(super) const RELEASES: &str = "https://github.com/7kylor/tv-time/releases/latest";
+pub(super) const ENDPOINT: &str = "https://api.github.com/repositories/1499400851/releases/latest";
+pub(super) fn releases() -> String {
+    let owner = option_env!("TV_TIME_GITHUB_OWNER").unwrap_or("7kylor");
+    format!("https://github.com/{owner}/tv-time/releases/latest")
+}
 const UNPUBLISHED: &str = "No public stable release is available yet.";
 const INVALID: &str = "The release server returned an unexpected version.";
 
@@ -93,7 +96,20 @@ pub(super) async fn install(tag: String) -> Result<(), String> {
         return Err(INVALID.into());
     }
     let name = asset()?;
-    let url = format!("https://github.com/7kylor/tv-time/releases/download/{tag}/{name}");
+    // The numeric repository remains stable when the project changes owners.
+    let repo: serde_json::Value = crate::provider::client()?
+        .get("https://api.github.com/repositories/1499400851")
+        .send()
+        .await
+        .map_err(|_| "Cannot reach GitHub.")?
+        .json()
+        .await
+        .map_err(|_| INVALID)?;
+    let owner = repo["owner"]["login"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .ok_or(INVALID)?;
+    let url = format!("https://github.com/{owner}/tv-time/releases/download/{tag}/{name}");
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(240))

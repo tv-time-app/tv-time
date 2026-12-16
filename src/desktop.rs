@@ -448,9 +448,9 @@ impl App {
             }
             Event::Releases
                 if desktop.available.is_some()
-                    && open::that_detached(updates::RELEASES).is_err() =>
+                    && open::that_detached(updates::releases()).is_err() =>
             {
-                desktop.update_status = format!("Visit {}", updates::RELEASES);
+                desktop.update_status = format!("Visit {}", updates::releases());
             }
             _ => {}
         }

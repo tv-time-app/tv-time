@@ -22,10 +22,9 @@ pub struct Store {
 impl Store {
     pub fn open() -> Result<(Self, Library), String> {
         let dir = std::env::var_os("TV_TIME_DATA_DIR")
-            .or_else(|| std::env::var_os("AIRLUME_DATA_DIR"))
             .map(PathBuf::from)
             .or_else(|| {
-                ProjectDirs::from("tv", "airlume", "desktop").map(|p| p.data_local_dir().to_owned())
+                ProjectDirs::from("app", "tvtime", "desktop").map(|p| p.data_local_dir().to_owned())
             })
             .ok_or("Cannot locate your data folder.")?;
         Self::at(dir)

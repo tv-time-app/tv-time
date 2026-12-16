@@ -324,7 +324,7 @@ impl Upload {
 }
 
 pub fn vault(key: &str) -> Outcome<keyring::Entry> {
-    keyring::Entry::new("tv.airlume.desktop", key)
+    keyring::Entry::new("app.tvtime.desktop", key)
         .map_err(|_| "System credential store unavailable.".into())
 }
 pub fn persist(session: &Session) -> Outcome<()> {

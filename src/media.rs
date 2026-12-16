@@ -289,9 +289,7 @@ impl App {
                 self.media.prefs = Some(Preferences::load(&dir)?);
             }
             if self.media.key.is_empty() {
-                self.media.key = std::env::var("TV_TIME_OPENSUBTITLES_API_KEY")
-                    .or_else(|_| std::env::var("AIRLUME_OPENSUBTITLES_API_KEY"))
-                    .unwrap_or_default();
+                self.media.key = std::env::var("TV_TIME_OPENSUBTITLES_API_KEY").unwrap_or_default();
             }
             self.cancel();
             self.media.stop();
@@ -660,7 +658,7 @@ mod tests {
         use iced::futures::StreamExt;
         use iced_test::runtime::{Action, task::into_stream};
         let (_dir, mut app) = fixture();
-        let path = PathBuf::from(std::env::var_os("AIRLUME_TEST_VIDEO").unwrap());
+        let path = PathBuf::from(std::env::var_os("TV_TIME_TEST_VIDEO").unwrap());
         let key = app.media.epoch;
         let _ = app.media_event(Event::Picked(key, Kind::Video, Ok(Some(path))));
         let task = app.media_event(Event::Play);
