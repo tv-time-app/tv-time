@@ -14,7 +14,7 @@ pub enum Scope {
 pub struct Finder {
     pub show: u64,
     pub scope: Scope,
-    pub engine: Engine,
+    pub engine: Option<Engine>,
     pub selected: Option<usize>,
     pub adding: Option<u64>,
     previous_term: String,
@@ -24,10 +24,16 @@ impl Services {
     pub fn active_engine(&self) -> Engine {
         self.finder
             .as_ref()
-            .map_or(self.source.engine, |f| f.engine)
+            .and_then(|f| f.engine)
+            .unwrap_or(self.source.engine)
+    }
+    pub fn all_sources(&self) -> bool {
+        self.finder.as_ref().is_some_and(|f| f.engine.is_none())
     }
     pub fn can_search(&self) -> bool {
-        self.active_engine() != Engine::Torznab || !self.source.url.trim().is_empty()
+        self.all_sources()
+            || self.active_engine() != Engine::Torznab
+            || !self.source.url.trim().is_empty()
     }
     pub(super) fn close_finder(&mut self) {
         if let Some(f) = self.finder.take() {
@@ -65,7 +71,7 @@ impl Services {
             }
             _ => return Err("Season not found.".into()),
         };
-        let engine = self.active_engine();
+        let engine = self.finder.as_ref().and_then(|f| f.engine);
         if self.finder.is_some() {
             self.close_finder();
         } else {

@@ -484,7 +484,7 @@ fn library_watch_button_combines_with_search_and_counts_the_whole_library() {
     }
     click(&mut app, "Library");
     let mut library = render(&app);
-    library.find("5 shows").unwrap();
+    assert!(library.find("5 shows").is_err());
     for removed in ["+  Add show", "List", "Title", "Unwatched"] {
         assert!(library.find(removed).is_err());
     }
@@ -493,7 +493,7 @@ fn library_watch_button_combines_with_search_and_counts_the_whole_library() {
     assert_eq!(app.visible_shows().len(), 3);
     let _ = app.update(Msg::Filter("   bLuE  ".into()));
     assert_eq!(app.visible_shows()[0].id, 1);
-    render(&app).find("5 shows").unwrap();
+    assert!(render(&app).find("5 shows").is_err());
     click_icon(&mut app, "watch-filter");
     assert!(app.visible_shows().is_empty());
     click(&mut app, "Clear filter");
@@ -824,7 +824,7 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
         Ok(vec![indexer::Candidate::default()]),
     ));
     assert!(app.services.results.is_empty());
-    let _ = app.service(Event::FindWith(sources::Engine::Knaben));
+    let _ = app.service(Event::FindWith(Some(sources::Engine::Knaben)));
     let epoch = app.services.search_epoch;
     let results = (1..=5)
         .map(|i| indexer::Candidate {

@@ -5,6 +5,16 @@ use iced::widget::column;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Choice(Scope, String);
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Provider(Option<Engine>);
+impl std::fmt::Display for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            None => f.write_str("All sources"),
+            Some(e) => write!(f, "{e}"),
+        }
+    }
+}
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)
@@ -84,15 +94,21 @@ impl App {
                     .style(|t, _| menu_style(t)),
             );
         }
-        let engines = Engine::ALL
-            .into_iter()
-            .filter(|e| *e != Engine::KATws)
+        let engines = std::iter::once(Provider(None))
+            .chain(
+                Engine::ALL
+                    .into_iter()
+                    .filter(|e| *e != Engine::KATws)
+                    .map(|e| Provider(Some(e))),
+            )
             .collect::<Vec<_>>();
         options = options.push(space().width(Fill)).push(
-            pick_list(engines, Some(finder.engine), |e| msg(Service::FindWith(e)))
-                .padding([8, 12])
-                .text_size(13)
-                .style(|t, _| menu_style(t)),
+            pick_list(engines, Some(Provider(finder.engine)), |e| {
+                msg(Service::FindWith(e.0))
+            })
+            .padding([8, 12])
+            .text_size(13)
+            .style(|t, _| menu_style(t)),
         );
         let can_search =
             s.can_search() && !s.searching && !s.job_pending && !s.term.trim().is_empty();
@@ -148,7 +164,12 @@ impl App {
                         .size(14)
                         .font(SEMIBOLD)
                         .wrapping(text::Wrapping::WordOrGlyph),
-                    note(format!("{} seeders   ·   {size}", hit.seeds)).size(12)
+                    note(format!(
+                        "{} seeders   ·   {size}   ·   {}",
+                        hit.seeds,
+                        hit.origin.unwrap_or(Engine::Torznab)
+                    ))
+                    .size(12)
                 ]
                 .width(Fill)
                 .spacing(4)

@@ -14,7 +14,8 @@ pub struct Charts {
     pub visible: bool,
     pub loading: bool,
     pub filter: String,
-    pub archive: Vec<Week>,
+    archive: Vec<Week>,
+    posters: std::collections::HashMap<u64, iced::widget::image::Handle>,
     pub current: usize,
     error: Option<String>,
 }
@@ -37,8 +38,7 @@ pub enum Event {
     Open,
     Back,
     Filter(String),
-    Older,
-    Newer,
+    Poster(u64, Option<Vec<u8>>),
     Load,
     Loaded(Result<Vec<Week>, String>),
     Movie(usize, bool),
@@ -170,11 +170,12 @@ async fn fetch(year: i32) -> Result<Vec<Week>, String> {
 impl App {
     pub fn chart_event(&mut self, e: Event) -> Task<Msg> {
         use Event::*;
+        let load_posters = matches!(e, Open | Loaded(Ok(_)));
         let s = &mut self.charts;
         match e {
             Open => {
                 s.visible = true;
-                if s.archive.is_empty() {
+                if s.archive.is_empty() || s.error.is_some() {
                     return self.chart_event(Load);
                 }
             }
@@ -195,8 +196,10 @@ impl App {
             }
             Back => s.visible = false,
             Filter(query) => s.filter = query,
-            Older => s.current = s.current.saturating_sub(1),
-            Newer if s.current + 1 < s.archive.len() => s.current += 1,
+            Poster(id, Some(bytes)) if !self.library.hide_art => {
+                s.posters
+                    .insert(id, iced::widget::image::Handle::from_bytes(bytes));
+            }
             Movie(index, trailer) => {
                 if let Some(m) = s.archive.get(s.current).and_then(|w| w.entries.get(index)) {
                     let link = if trailer {
@@ -215,6 +218,24 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if load_posters
+            && s.visible
+            && !self.library.hide_art
+            && let Ok(client) = &self.client
+            && let Some(week) = s.archive.get(s.current)
+        {
+            return Task::batch(
+                week.entries
+                    .iter()
+                    .filter_map(|m| m.imdb)
+                    .filter(|id| !s.posters.contains_key(id))
+                    .map(|id| {
+                        Task::perform(provider::movie_poster(client.clone(), id), move |data| {
+                            Msg::Chart(Poster(id, data))
+                        })
+                    }),
+            );
         }
         Task::none()
     }
@@ -241,9 +262,7 @@ impl App {
                     )
                 })
         };
-        let mut page = column![text(self.display.language.label("Weekly movie chart")).size(26)]
-            .spacing(16)
-            .max_width(860);
+        let mut page = column![].spacing(16).max_width(860);
         if let Some(err) = &s.error {
             page = page.push(text(err).color(p.accent))
         }
@@ -254,7 +273,7 @@ impl App {
                 rows = rows.push(
                     row![
                         skeleton(26, 16, 5.),
-                        skeleton(42, 12, 6.),
+                        skeleton(52, 78, 7.),
                         skeleton(width as f32, 14, 7.),
                         space().width(Fill),
                         skeleton(36, 12, 6.),
@@ -295,6 +314,21 @@ impl App {
                 items = items.push(
                     row![
                         text(format!("{:02}", m.rank)).width(30),
+                        if let Some(handle) = m
+                            .imdb
+                            .and_then(|id| s.posters.get(&id))
+                            .filter(|_| !self.library.hide_art)
+                        {
+                            Element::from(
+                                iced::widget::image(handle.clone())
+                                    .width(52)
+                                    .height(78)
+                                    .content_fit(iced::ContentFit::Cover)
+                                    .border_radius(7),
+                            )
+                        } else {
+                            skeleton(52, 78, 7.)
+                        },
                         text(&m.previous).width(46).size(13).color(p.muted),
                         text(&m.title).width(Fill).size(15),
                         text(&m.rating).width(36).size(14),
@@ -344,6 +378,15 @@ mod tests {
     async fn live_weekly_movies() {
         let rows = fetch(2026).await.unwrap();
         assert!(rows.len() > 1);
+        let client = provider::client().unwrap();
+        let mut count = 0;
+        for id in rows.last().unwrap().entries.iter().filter_map(|m| m.imdb) {
+            if provider::movie_poster(client.clone(), id).await.is_some() {
+                count += 1;
+            }
+        }
+        println!("Decoded {count} posters");
+        assert!(count > 0);
         assert!(
             rows.last()
                 .unwrap()

@@ -32,56 +32,57 @@ async fn dispatch(app: &mut App, event: Event) {
 async fn ubuntu_search_save_and_handoff() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::with_store(Store::at(tmp.path().into()));
-    let _ = app.update(Msg::Go(Page::Transfers));
-    dispatch(&mut app, Event::Indexer).await;
-    let mut successes = 0;
+    app.library.merge(Show {
+        id: 1,
+        name: "Ubuntu".into(),
+        episodes: vec![],
+    });
+    app.services
+        .begin_finder(&app.library, 1, Scope::Show)
+        .unwrap();
     let path = tmp.path().join("ubuntu.torrent");
-    for engine in [Engine::Knaben, Engine::ThePirateBay] {
-        dispatch(&mut app, Event::Engine(engine)).await;
-        dispatch(&mut app, Event::SourceEdit("term", "Ubuntu".into())).await;
-        dispatch(&mut app, Event::Search).await;
-        let s = &app.services;
-        let Some(index) = s.results.iter().position(|hit| {
-            hit.title.eq_ignore_ascii_case(ISO)
-                && Input::Magnet(hit.magnet.clone()).hash().as_deref() == Ok(HASH)
-        }) else {
-            println!("{engine} did not return pinned release: {}", s.search_note);
-            continue;
-        };
-        // Exercise the real selection task up to the native dialog boundary.
-        let mut stream =
-            into_stream(app.service(Event::SelectResult(s.search_epoch, index, Selection::Save)))
-                .unwrap();
-        let Some(Action::Output(Msg::Service(event))) = stream.next().await else {
-            panic!("No selection response")
-        };
-        let Event::Resolved(epoch, Selection::Save, result) = *event else {
-            panic!("Invalid response")
-        };
-        let input = result.unwrap();
-        assert_eq!(input.hash().unwrap(), HASH);
-        let Input::File(bytes) = input else {
-            panic!("Expected a file")
-        };
-        let dest = if successes == 0 {
-            path.clone()
-        } else {
-            tmp.path().join("second.torrent")
-        };
-        save_torrent(&dest, &bytes).unwrap();
-        assert_eq!(
-            Input::File(std::fs::read(&dest).unwrap()).hash().unwrap(),
-            HASH
-        );
-        dispatch(&mut app, Event::TorrentSaved(epoch, Ok(Some(dest)))).await;
-        assert!(!app.services.searching);
-        println!(
-            "{engine} searched, resolved, saved and verified {} bytes.",
-            bytes.len()
-        );
-        successes += 1;
-    }
-    assert!(successes > 0);
+    dispatch(&mut app, Event::SourceEdit("term", "Ubuntu".into())).await;
+    dispatch(&mut app, Event::Search).await;
+    let s = &app.services;
+    assert!(s.all_sources());
+    assert!(s.results.windows(2).all(|w| w[0].seeds >= w[1].seeds));
+    println!("Merged {} results", s.results.len());
+    let Some(index) = s
+        .results
+        .iter()
+        .position(|hit| Input::Magnet(hit.magnet.clone()).hash().as_deref() == Ok(HASH))
+    else {
+        panic!("Pinned release unavailable: {}", s.search_note);
+    };
+    let engine = s.results[index].origin.unwrap();
+    let ticket = s.search_epoch;
+    dispatch(&mut app, Event::ChooseListing(ticket, index)).await;
+    let mut stream =
+        into_stream(app.service(Event::SelectResult(ticket, index, Selection::Save))).unwrap();
+    let Some(Action::Output(Msg::Service(event))) = stream.next().await else {
+        panic!("No selection response")
+    };
+    let Event::Resolved(epoch, Selection::Save, result) = *event else {
+        panic!("Invalid response")
+    };
+    let input = result.unwrap();
+    assert_eq!(input.hash().unwrap(), HASH);
+    let Input::File(bytes) = input else {
+        panic!("Expected a file")
+    };
+    let dest = path.clone();
+    save_torrent(&dest, &bytes).unwrap();
+    assert_eq!(
+        Input::File(std::fs::read(&dest).unwrap()).hash().unwrap(),
+        HASH
+    );
+    dispatch(&mut app, Event::TorrentSaved(epoch, Ok(Some(dest)))).await;
+    assert!(!app.services.searching);
+    println!(
+        "{engine} searched, resolved, saved and verified {} bytes.",
+        bytes.len()
+    );
+    dispatch(&mut app, Event::CloseFinder).await;
     if std::env::var("QA_ISOLATED_QBIT").as_deref() != Ok("1") {
         return;
     }
@@ -168,7 +169,10 @@ async fn private_index_to_payload() {
         Event::SourceEdit("url", format!("{}/api", mock.uri())),
     )
     .await;
-    dispatch(&mut app, Event::Find(1, Scope::Show)).await;
+    app.services
+        .begin_finder(&app.library, 1, Scope::Show)
+        .unwrap();
+    dispatch(&mut app, Event::FindWith(Some(Engine::Torznab))).await;
     assert!(app.services.finder.is_some());
     assert_eq!(app.services.target, None);
     assert_eq!(app.services.results.len(), 1);

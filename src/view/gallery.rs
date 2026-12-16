@@ -84,7 +84,7 @@ impl App {
             } else {
                 1170.
             };
-        let inset = if compact { 20. } else { 32. };
+        let inset = if compact { 14. } else { 20. };
         let available = (width - inset * 2. - SCROLL_SPACE).max(1.);
         let columns = if !discover && self.display.list {
             1.
@@ -97,20 +97,6 @@ impl App {
             .height(iced::Shrink)
             .spacing(GUTTER);
 
-        let mut heading = row![
-            title(if discover {
-                lang.label("Discover")
-            } else {
-                lang.label("Library")
-            })
-            .size(if width < 540. { 21 } else { 30 })
-        ]
-        .spacing(12)
-        .align_y(Center);
-
-        if let Some(genre) = self.current_genre() {
-            heading = heading.push(note(genre));
-        }
         let mut empty = None;
         let mut more = false;
         // Adding a result also sets pending. Keep existing hits interactive and
@@ -120,11 +106,8 @@ impl App {
             && self.results.is_none()
             && self.error.is_none();
         if waiting {
-            if !compact {
-                heading = heading.push(skeleton(104., 10., 5.));
-            }
             // Fill just the visible shelf. The same grid computes the final layout.
-            let rows = ((size.height - 80.) / (cover_width * COVER_RATIO + GUTTER + 48.))
+            let rows = ((size.height - 8.) / (cover_width * COVER_RATIO + GUTTER + 48.))
                 .ceil()
                 .clamp(1., 4.) as usize;
             for i in 0..columns as usize * rows {
@@ -139,18 +122,6 @@ impl App {
                 more = filtered.len() > self.browse.limit || self.browse.next.is_some();
                 if !self.pending && filtered.is_empty() && !more {
                     empty = Some(lang.label("No matches. Try another title."));
-                }
-                if !compact && !filtered.is_empty() {
-                    heading =
-                        heading.push(if self.query.is_empty() && self.browse.genre.is_none() {
-                            note(if self.metadata.trending {
-                                lang.label("Trending on Trakt")
-                            } else {
-                                lang.label("On TV this week")
-                            })
-                        } else {
-                            count_label(lang, filtered.len())
-                        });
                 }
                 for hit in filtered.into_iter().take(self.browse.limit) {
                     let saved = hit.saved_id(&self.library);
@@ -192,10 +163,6 @@ impl App {
             let shows = self.visible_shows();
             if shows.is_empty() && !self.genres.loading() {
                 empty = Some(lang.label("No shows match this filter."));
-            }
-            heading = heading.push(count_label(lang, self.library.shows.len()));
-            if self.watch_filter != WatchFilter::All && width >= 580. {
-                heading = heading.push(note(lang.label(self.watch_filter.label())));
             }
             let now = Utc::now();
             more = shows.len() > self.poster_limit;
@@ -302,11 +269,10 @@ impl App {
         } else {
             scroll.into()
         };
-        container(column![heading, scroll].spacing(18))
+        container(scroll)
             .padding(iced::Padding::default().top(8).left(inset).right(inset))
             .width(Fill)
             .height(Fill)
-            .style(|t| bg(Colors::of(t).paper))
             .into()
     }
 
@@ -336,10 +302,6 @@ fn empty_library<'a>(lang: Language) -> Ui<'a> {
         .padding(20)
         .style(|t| bg(Colors::of(t).paper))
         .into()
-}
-
-fn count_label<'a>(lang: Language, count: usize) -> Text<'a> {
-    note(lang.shows(count)).font(MONO).size(13)
 }
 
 fn loading_tile<'a>(width: f32, index: usize) -> Ui<'a> {

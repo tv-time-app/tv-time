@@ -13,7 +13,15 @@ const WEEK: &str = "M5 4H19Q21 4 21 6V19Q21 21 19 21H5Q3 21 3 19V6Q3 4 5 4M7 2V6
 
 fn floating(t: &Theme) -> container::Style {
     let p = Colors::of(t);
-    bg(p.card)
+    let glass = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+        .add_stop(
+            0.,
+            Color::WHITE.scale_alpha(if p.dark { 0.17 } else { 0.95 }),
+        )
+        .add_stop(0.48, p.card.scale_alpha(0.67))
+        .add_stop(1., p.card.scale_alpha(0.88));
+    container::Style::default()
+        .background(glass)
         .border(
             iced::border::rounded(24)
                 .width(1)
@@ -22,7 +30,7 @@ fn floating(t: &Theme) -> container::Style {
         .shadow(iced::Shadow {
             color: Color::BLACK.scale_alpha(if p.dark { 0.23 } else { 0.065 }),
             offset: iced::Vector::new(0., 2.),
-            blur_radius: 8.,
+            blur_radius: 12.,
         })
 }
 
@@ -229,7 +237,8 @@ impl App {
                         WatchFilter::Watched => "M20 6L9 17L4 12",
                     };
                     let hint = format!(
-                        "{} → {}",
+                        "{}  ·  {} → {}",
+                        lang.shows(self.library.shows.len()),
                         lang.label(current.label()),
                         lang.label(current.next().label())
                     );
@@ -278,40 +287,7 @@ impl App {
                     Msg::GenreMenu(true),
                 ));
             }
-            Page::Discover | Page::Library => {
-                use charts::Event::*;
-                let chart = &self.charts;
-                tools = tools
-                    .push(tool(
-                        "back",
-                        lang.label("Discover"),
-                        PREV,
-                        false,
-                        Msg::Chart(Back),
-                    ))
-                    .push(split())
-                    .push(self.top_icon(
-                        "older",
-                        lang.label("Previous week"),
-                        PREV,
-                        false,
-                        (chart.current > 0).then_some(Msg::Chart(Older)),
-                    ))
-                    .push(self.top_icon(
-                        "newer",
-                        lang.label("Next week"),
-                        NEXT,
-                        false,
-                        (chart.current + 1 < chart.archive.len()).then_some(Msg::Chart(Newer)),
-                    ))
-                    .push(self.top_icon(
-                        "chart-refresh",
-                        lang.label("Refresh"),
-                        "M20 11A8 8 0 1 0 19 16M20 4V11H13",
-                        false,
-                        (!chart.loading).then_some(Msg::Chart(Load)),
-                    ));
-            }
+            Page::Discover | Page::Library => {}
             Page::Transfers => {
                 let s = &self.services;
                 tools = tools.push(tool(
@@ -360,14 +336,34 @@ impl App {
                 ))
             }
         }
-        tools = tools.push(split()).push(tool(
+        if !self.charts.visible {
+            tools = tools.push(split());
+        }
+        tools = tools.push(tool(
             "settings",
             lang.label("Settings"),
             SETUP,
             self.settings.is_some(),
             Msg::Setting(Section::Home),
         ));
-        container(tools).padding(3).style(floating).into()
+        let actions = container(tools).padding(3).style(floating);
+        if self.page == Page::Discover {
+            let label = lang.label(if self.charts.visible {
+                "Weekly movie chart"
+            } else {
+                "Discover"
+            });
+            return row![
+                text(label)
+                    .size(if self.window.width < 980. { 14 } else { 17 })
+                    .font(DISPLAY),
+                actions
+            ]
+            .spacing(12)
+            .align_y(Center)
+            .into();
+        }
+        actions.into()
     }
     pub(super) fn toolbar(&self) -> Ui<'_> {
         let lang = self.display.language;

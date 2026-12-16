@@ -803,3 +803,65 @@ mod tests {
         assert!(other.received_requests().await.unwrap().is_empty());
     }
 }
+
+impl Source {
+    pub async fn search_all(&self, query: &str) -> Outcome<Vec<Candidate>> {
+        let searches = Engine::ALL
+            .into_iter()
+            .filter(|e| !matches!(e, Engine::KATws | Engine::TheRarbg))
+            .filter(|e| *e != Engine::Torznab || !self.url.trim().is_empty())
+            .map(|engine| async move {
+                let mut source = self.clone();
+                source.engine = engine;
+                if engine != Engine::Torznab {
+                    source.url.clear();
+                    source.key.clear();
+                    source.extra.clear();
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(9), source.search(query))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            });
+        let batches = iced::futures::future::join_all(searches).await;
+        if batches.iter().all(Option::is_none) {
+            return Err("No sources responded. Try again or choose a source.".into());
+        }
+        Ok(merge_results(
+            batches.into_iter().flatten().flatten().collect(),
+        ))
+    }
+}
+
+fn merge_results(mut hits: Vec<Candidate>) -> Vec<Candidate> {
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.seeds));
+    let mut seen = HashSet::new();
+    hits.retain(|hit| {
+        let key = if let Some(hash) = crate::sources::magnet_hash(&hit.magnet) {
+            format!("hash:{hash}")
+        } else if !hit.torrent.is_empty() {
+            format!("url:{}", hit.torrent)
+        } else {
+            format!("page:{:?}:{}", hit.origin, hit.detail)
+        };
+        seen.insert(key)
+    });
+    hits
+}
+#[test]
+fn merged_sources_keep_the_best_seeded_copy_and_origin() {
+    let row = |origin, seeds, hash| Candidate {
+        origin: Some(origin),
+        seeds,
+        magnet: format!("magnet:?xt=urn:btih:{hash:040x}"),
+        ..Default::default()
+    };
+    let hits = merge_results(vec![
+        row(Engine::Knaben, 2, 1),
+        row(Engine::Nyaa, 15, 2),
+        row(Engine::LimeTorrents, 20, 1),
+    ]);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].origin, Some(Engine::LimeTorrents));
+    assert_eq!(hits[1].seeds, 15);
+}

@@ -68,7 +68,7 @@ pub enum Selection {
 #[derive(Clone)]
 pub enum Event {
     Find(u64, Scope),
-    FindWith(sources::Engine),
+    FindWith(Option<sources::Engine>),
     ChooseListing(u64, usize),
     CloseFinder,
     AdvancedFinder,
@@ -264,7 +264,8 @@ impl Services {
         self.pending_removal = None;
     }
     pub fn browser_search(&self) -> Option<url::Url> {
-        if !self.failed_search
+        if self.all_sources()
+            || !self.failed_search
             || (!self.show_source && self.finder.is_none())
             || self.searching
             || self.term.trim().is_empty()
@@ -308,7 +309,11 @@ impl Services {
         self.search_epoch += 1;
         let epoch = self.search_epoch;
         let mut source = self.source.clone();
-        source.engine = self.active_engine();
+        source.engine = if self.all_sources() {
+            hit.origin.unwrap_or(sources::Engine::Torznab)
+        } else {
+            self.active_engine()
+        };
         let file = matches!(selection, Selection::Save);
         if !matches!(selection, Selection::Automatic(..)) {
             self.search_note = "Checking transfer…".into()
@@ -799,10 +804,17 @@ impl App {
                         .or_else(|| s.finder.as_ref().map(|f| (f.show, 0))),
                 )?;
                 source.engine = s.active_engine();
+                let all = s.all_sources();
                 s.searching = true;
                 let epoch = s.search_epoch;
                 return Ok(Task::perform(
-                    async move { source.search(&query).await },
+                    async move {
+                        if all {
+                            source.search_all(&query).await
+                        } else {
+                            source.search(&query).await
+                        }
+                    },
                     move |r| msg(Matches(epoch, auto, r)),
                 ));
             }
@@ -1551,7 +1563,10 @@ mod tests {
         )
         .await;
         drive(&mut app, Event::SourceEdit("key", "test".into())).await;
-        drive(&mut app, Event::Find(2, Scope::Episode(33))).await;
+        app.services
+            .begin_finder(&app.library, 2, Scope::Episode(33))
+            .unwrap();
+        drive(&mut app, Event::FindWith(Some(sources::Engine::Torznab))).await;
         assert!(app.services.finder.is_some());
         assert_eq!(app.services.results.len(), 1);
         assert!(

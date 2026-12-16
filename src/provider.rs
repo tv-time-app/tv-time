@@ -323,6 +323,16 @@ pub async fn picture(client: Client, url: String) -> Option<Vec<u8>> {
     if !trusted_image(&url) {
         return None;
     }
+    fetch_picture(client, url).await
+}
+pub(crate) async fn movie_poster(client: Client, id: u64) -> Option<Vec<u8>> {
+    fetch_picture(
+        client,
+        format!("https://images.metahub.space/poster/small/tt{id:07}/img"),
+    )
+    .await
+}
+async fn fetch_picture(client: Client, url: String) -> Option<Vec<u8>> {
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
     let _permit = LIMIT.acquire().await.ok()?;
     let mut response = client.get(url).send().await.ok()?;
