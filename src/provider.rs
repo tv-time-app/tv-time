@@ -15,6 +15,10 @@ pub struct Hit {
     image: Option<Poster>,
     pub id: u64,
     pub name: String,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(rename = "type", default)]
+    category: Option<String>,
     premiered: Option<String>,
     language: Option<String>,
     status: Option<String>,
@@ -46,10 +50,25 @@ impl Hit {
             }),
             id: base + tid,
             name: title.to_owned(),
+            category: None,
+            genres: show["genres"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
             premiered: show["year"].as_u64().map(|v| v.to_string()),
             language: show["language"].as_str().map(str::to_owned),
             status: show["status"].as_str().map(str::to_owned),
         })
+    }
+
+    pub(crate) fn has_genre(&self, genre: &str) -> bool {
+        crate::discover::matches(&self.genres, genre)
+            || self
+                .category
+                .as_ref()
+                .is_some_and(|name| crate::discover::matches(std::slice::from_ref(name), genre))
     }
 
     pub fn tvdb(&self) -> Option<u64> {
@@ -202,19 +221,36 @@ struct Scheduled {
     show: Hit,
 }
 
-pub async fn airing(client: Client) -> Result<Vec<Hit>, String> {
+pub async fn catalog(client: Client, page: u32) -> Result<Vec<Hit>, String> {
+    let response = client
+        .get("https://api.tvmaze.com/shows")
+        .query(&[("page", page)])
+        .send()
+        .await
+        .map_err(|_| "Could not load the show catalog.")?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(vec![]);
+    }
+    response
+        .error_for_status()
+        .map_err(|_| "Show catalog unavailable. Try again later.")?
+        .json()
+        .await
+        .map_err(|_| "Could not read the show catalog.".into())
+}
+
+pub async fn airing(client: Client, date: chrono::NaiveDate) -> Result<Vec<Hit>, String> {
     let items: Vec<Scheduled> = fetch(
         client
             .get("https://api.tvmaze.com/schedule")
-            .query(&[("country", "US")]),
+            .query(&[("country", "US"), ("date", &date.to_string())]),
     )
     .await?;
     let mut seen = std::collections::HashSet::new();
     Ok(items
         .into_iter()
         .map(|i| i.show)
-        .filter(|h| h.poster().is_some() && seen.insert(h.id))
-        .take(24)
+        .filter(|h| seen.insert(h.id))
         .collect())
 }
 

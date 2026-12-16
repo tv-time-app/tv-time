@@ -43,6 +43,14 @@ pub struct Candidate {
     pub bytes: u64,
     pub magnet: String,
 }
+impl Candidate {
+    /// Only a direct Torznab enclosure can be downloaded without first
+    /// asking whether a private result's info hash may leave the feed.
+    pub fn private_magnet_only(&self) -> bool {
+        self.origin.is_none() && self.torrent.is_empty() && !self.magnet.is_empty()
+    }
+}
+
 pub(crate) fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|v| !v.is_empty())
@@ -140,7 +148,7 @@ impl Source {
                 return false;
             }
             if !v.magnet.is_empty() {
-                if let Ok(hash) = Input::Magnet(v.magnet.clone()).hash() {
+                if let Some(hash) = crate::sources::magnet_hash(&v.magnet) {
                     return seen.insert(format!("hash:{hash}"));
                 }
                 v.magnet.clear();

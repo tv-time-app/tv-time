@@ -19,6 +19,107 @@ impl App {
         responsive(move |size| self.shelf(size)).into()
     }
 
+    fn genre_button(&self, wide: bool) -> Ui<'_> {
+        let lang = self.display.language;
+        let p = self.colors();
+        let selected = self.current_genre();
+        let active = selected.is_some() || self.browse.menu;
+        let glyph = icon("M3 5H21L14 13V19L10 21V13Z")
+            .width(17)
+            .height(17)
+            .style(move |_, _| svg::Style {
+                color: Some(if active { p.paper } else { p.ink }),
+            });
+        let mut inside = row![glyph].align_y(Center).spacing(7);
+        if wide && let Some(genre) = selected {
+            inside = inside.push(text(genre).size(13).font(SEMIBOLD));
+        }
+        let target = button(container(inside).center_y(44).id("genre-button"))
+            .padding([0, 14])
+            .on_press(Msg::GenreMenu(true))
+            .style(move |_, state| {
+                let base = if active {
+                    p.ink
+                } else if state == button::Status::Hovered {
+                    p.line
+                } else {
+                    p.control
+                };
+                button::Style {
+                    text_color: if active { p.paper } else { p.ink },
+                    border: iced::border::rounded(22),
+                    ..Default::default()
+                }
+                .with_background(base)
+            });
+        if self.browse.menu {
+            return target.into();
+        }
+        tooltip(
+            target,
+            container(text(selected.unwrap_or(lang.label("Genre"))).size(13))
+                .padding(8)
+                .style(move |_| bg(p.card).border(iced::border::rounded(10))),
+            tooltip::Position::Bottom,
+        )
+        .gap(4)
+        .into()
+    }
+    fn genre_menu(&self, height: f32) -> Ui<'_> {
+        let p = self.colors();
+        let lang = self.display.language;
+        let chosen = self.current_genre();
+        let mut items = column![].spacing(2);
+        let options = self.genre_options();
+        let menu_height = (12. + (options.len() + 1) as f32 * 36.).min(height.clamp(100., 358.));
+        for value in std::iter::once(None).chain(options.into_iter().map(Some)) {
+            let selected = value == chosen;
+            let mut label = row![
+                text(value.unwrap_or(lang.label("All genres")))
+                    .size(14)
+                    .width(Fill)
+            ]
+            .align_y(Center);
+            if selected {
+                label = label.push(icon("M5 12L10 17L20 7"));
+            }
+            items = items.push(
+                button(label)
+                    .width(Fill)
+                    .padding([8, 12])
+                    .on_press(Msg::Genre(value.map(str::to_owned)))
+                    .style(move |_, state| {
+                        button::Style {
+                            text_color: p.ink,
+                            border: iced::border::rounded(8),
+                            ..Default::default()
+                        }
+                        .with_background(
+                            if selected || state == button::Status::Hovered {
+                                p.line
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )
+                    }),
+            );
+        }
+        container(scroll_area(items).height(Fill))
+            .padding(6)
+            .width(208)
+            .height(menu_height)
+            .style(move |_| container::Style {
+                background: Some(p.card.into()),
+                border: iced::border::rounded(15).width(1).color(p.line),
+                shadow: iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.22),
+                    offset: iced::Vector::new(0., 8.),
+                    blur_radius: 24.,
+                },
+                ..Default::default()
+            })
+            .into()
+    }
     fn shelf(&self, size: Size) -> Ui<'_> {
         let width = size.width;
         let lang = self.display.language;
@@ -67,7 +168,7 @@ impl App {
         .size(15)
         .line_height(iced::Pixels(20.))
         .padding([12, 18])
-        .width(if discover && compact || width < 720. {
+        .width(if discover && compact || width < 810. {
             iced::Length::Fill
         } else {
             270.into()
@@ -92,7 +193,14 @@ impl App {
         let mut actions = row![].spacing(10).align_y(Center);
         if discover && !self.services.client_id.trim().is_empty() && width > 600. {
             actions = actions.push(if self.metadata.trending {
-                ghost(lang.label("Airing today"), Msg::Query(String::new()))
+                ghost(
+                    lang.label(if self.browse.genre.is_some() {
+                        "Browse"
+                    } else {
+                        "On TV this week"
+                    }),
+                    Msg::Query(String::new()),
+                )
             } else {
                 ghost(
                     lang.label("Trending"),
@@ -101,11 +209,7 @@ impl App {
             });
         }
         actions = actions.push(input);
-        if discover {
-            actions = actions.push(
-                action(lang.label("Search"), ready.then_some(Msg::Search), FIRE).padding([13, 20]),
-            );
-        } else {
+        if !discover {
             let current = self.watch_filter;
             let next = current.next();
             let label = row![
@@ -136,11 +240,15 @@ impl App {
                 .gap(5),
             );
         }
+        actions = actions.push(self.genre_button(width >= 970.));
         let mut empty = None;
         let mut more = false;
         // Adding a result also sets pending. Keep existing hits interactive and
         // never cover local library results or a completed empty/error state.
-        let waiting = discover && self.pending && self.results.is_none() && self.error.is_none();
+        let waiting = discover
+            && (self.pending || self.browse.waiting || self.browse.loading)
+            && self.results.is_none()
+            && self.error.is_none();
         if waiting {
             if !compact {
                 heading = heading.push(skeleton(104., 10., 5.));
@@ -154,21 +262,27 @@ impl App {
             }
         } else if discover {
             if let Some(hits) = &self.results {
-                if !self.pending && hits.is_empty() {
+                let filtered: Vec<_> = hits
+                    .iter()
+                    .filter(|h| self.browse.genre.as_deref().is_none_or(|g| h.has_genre(g)))
+                    .collect();
+                more = filtered.len() > self.browse.limit || self.browse.next.is_some();
+                if !self.pending && filtered.is_empty() && !more {
                     empty = Some(lang.label("No matches. Try another title."));
                 }
-                if !compact && !hits.is_empty() {
-                    heading = heading.push(if self.query.is_empty() {
-                        note(if self.metadata.trending {
-                            lang.label("Trending on Trakt")
+                if !compact && !filtered.is_empty() {
+                    heading =
+                        heading.push(if self.query.is_empty() && self.browse.genre.is_none() {
+                            note(if self.metadata.trending {
+                                lang.label("Trending on Trakt")
+                            } else {
+                                lang.label("On TV this week")
+                            })
                         } else {
-                            lang.label("Airing today in the US")
-                        })
-                    } else {
-                        count_label(lang, hits.len())
-                    });
+                            count_label(lang, filtered.len())
+                        });
                 }
-                for hit in hits {
+                for hit in filtered.into_iter().take(self.browse.limit) {
                     let saved = hit.saved_id(&self.library);
                     let (caption, message) = if let Some(id) = saved {
                         (lang.label("In library").to_owned(), Some(Msg::Select(id)))
@@ -203,12 +317,10 @@ impl App {
                         message,
                     ));
                 }
-            } else if !self.pending && self.error.is_none() {
-                empty = Some(lang.label("Enter a title and press Return to search."));
             }
         } else {
             let shows = self.visible_shows();
-            if shows.is_empty() {
+            if shows.is_empty() && !self.genres.loading() {
                 empty = Some(lang.label("No shows match this filter."));
             }
             heading = heading.push(count_label(lang, self.library.shows.len()));
@@ -255,9 +367,14 @@ impl App {
         }
 
         let mut body = column![].width(Fill).spacing(18);
+        if !discover && self.genres.loading() && self.browse.library_genre.is_some() {
+            body = body.push(skeleton(Fill, 4, 2.));
+        }
         if let Some(status) = empty {
             body = body.push(note(status));
-            if !discover {
+            if discover && self.browse.genre.is_some() {
+                body = body.push(ghost(lang.label("All genres"), Msg::Genre(None)));
+            } else if !discover {
                 body = body.push(action(
                     lang.label("Clear filter"),
                     Some(Msg::ClearFilters),
@@ -265,7 +382,7 @@ impl App {
                 ));
             }
         }
-        if discover && self.error.is_some() && !self.pending && self.query.is_empty() {
+        if discover && self.error.is_some() && !self.pending {
             body = body.push(ghost(lang.label("Retry"), Msg::Go(Page::Discover)));
         }
         body = if waiting {
@@ -273,14 +390,29 @@ impl App {
         } else {
             body.push(grid)
         };
-        if more {
+        if discover && let Some(error) = &self.browse.page_error {
             body = body.push(
-                container(action(
-                    lang.label("Show more"),
-                    Some(Msg::MorePosters),
-                    CONTROL,
-                ))
-                .center_x(Fill),
+                row![note(error), ghost(lang.label("Retry"), Msg::RetryFeed)]
+                    .align_y(Center)
+                    .spacing(12),
+            );
+        } else if discover && self.browse.loading && !waiting {
+            let mut next = row![].spacing(GUTTER);
+            for i in 0..columns as usize {
+                next = next.push(loading_tile(cover_width, i));
+            }
+            body = body.push(next);
+        } else if more && !self.browse.menu && self.settings.is_none() && !self.pending {
+            let limit = if discover {
+                self.browse.limit
+            } else {
+                self.poster_limit
+            };
+            body = body.push(
+                sensor(space().height(1).width(Fill))
+                    .key((self.request, limit, self.browse.next, discover))
+                    .anticipate(240)
+                    .on_show(move |_| Msg::MorePosters(limit)),
             );
         }
         if discover {
@@ -304,25 +436,38 @@ impl App {
         } else {
             scroll.into()
         };
-        if !compact || !discover && width >= 720. {
+        if !compact || !discover && width >= 810. {
             heading = heading.push(space().width(Fill));
         }
-        let panel = if width
+        let stacked = width
             < if lang == Language::English {
                 620.
             } else {
-                720.
-            } {
+                748.
+            };
+        let panel = if stacked {
             column![heading, actions, scroll].spacing(14)
         } else {
             column![heading.push(actions), scroll].spacing(20)
         };
-        container(panel)
+        let shelf: Ui = container(panel)
             .padding(iced::Padding::default().top(16).left(inset).right(inset))
             .width(Fill)
             .height(Fill)
             .style(|t| bg(Colors::of(t).paper))
-            .into()
+            .into();
+        if !self.browse.menu {
+            return shelf;
+        }
+        let top = if stacked { 116. } else { 66. };
+        stack![
+            shelf,
+            opaque(mouse_area(space().width(Fill).height(Fill)).on_press(Msg::GenreMenu(false))),
+            container(opaque(self.genre_menu(size.height - top - 18.)))
+                .padding(iced::Padding::default().right(inset).top(top))
+                .align_right(Fill)
+        ]
+        .into()
     }
 
     fn cached_cover(&self, id: u64) -> Option<image::Handle> {
@@ -541,14 +686,20 @@ mod tests {
                         Size::new(width, 536.),
                         app.gallery(),
                     );
-                    sim.click(lang.label(label)).unwrap();
-                    assert!(matches!(
-                        (page, sim.into_messages().next()),
-                        (
-                            Page::Library,
-                            Some(Msg::WatchFilter(WatchFilter::Unwatched))
-                        ) | (Page::Discover, Some(Msg::Search))
-                    ));
+                    assert!(sim.find(lang.label("Search")).is_err());
+                    if page == Page::Discover {
+                        sim.click(Id::new("genre-button")).unwrap();
+                        assert!(
+                            sim.into_messages()
+                                .any(|m| matches!(m, Msg::GenreMenu(true)))
+                        );
+                    } else {
+                        sim.click(lang.label(label)).unwrap();
+                        assert!(
+                            sim.into_messages()
+                                .any(|m| matches!(m, Msg::WatchFilter(WatchFilter::Unwatched)))
+                        );
+                    }
                 }
             }
         }
@@ -568,7 +719,12 @@ mod tests {
             });
         }
         app.poster_limit = 1;
-        assert!(matches!(select(&app, "Show more"), Msg::MorePosters));
+        let mut sim =
+            Simulator::with_size(Default::default(), Size::new(820., 590.), app.gallery());
+        assert!(sim.find("Show more").is_err());
+        drop(sim);
+        let _ = app.update(Msg::MorePosters(1));
+        assert!(app.poster_limit > 1);
         app.filter = "  noRTh  ".into();
         assert!(matches!(select(&app, "Northbound"), Msg::Select(2)));
     }

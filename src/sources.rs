@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 mod html;
+pub(crate) use html::magnet_hash;
 mod metainfo;
 #[cfg(test)]
 mod tests;
@@ -90,6 +91,15 @@ impl Engine {
         Url::parse(&format!("https://{host}/")).map_err(|_| "Invalid source origin.".into())
     }
 
+    /// Public search URLs are separate from configured indexer URLs. Never
+    /// launch a parked domain, nor expose an indexer's URL or key.
+    pub(crate) fn browser_url(self, query: &str) -> Outcome<Url> {
+        match self {
+            Self::Torznab => Err("Use your configured Torznab indexer.".into()),
+            Self::KATws => Err("KATws is retired. Select another source.".into()),
+            _ => self.search_url(query),
+        }
+    }
     fn search_url(self, query: &str) -> Outcome<Url> {
         let query = query.trim();
         if !query.chars().any(char::is_alphanumeric)
@@ -106,7 +116,12 @@ impl Engine {
             Self::ThePirateBay => format!("search/{q}/0/7/0"),
             Self::X1337 => format!("sort-search/{q}/1/"),
             Self::ETag => format!("search/?search={q}&srt=seeds&order=desc&new=1&x=0&y=0"),
-            Self::FileMood => format!("result?q={q}%20in%3Atitle"),
+            Self::FileMood => {
+                let lower = query.to_lowercase();
+                let value =
+                    url::form_urlencoded::byte_serialize(lower.as_bytes()).collect::<String>();
+                format!("result?q={value}+in:title")
+            }
             Self::Idope => format!("torrent-list/{q}/?o=-1"),
             Self::KATws => format!("usearch/{q}/?field=seeders&sorder=desc"),
             Self::Knaben => format!("search/{q}/0/1/seeders"),
@@ -129,6 +144,12 @@ impl Engine {
     }
 
     pub async fn search(self, query: &str) -> Outcome<Vec<Candidate>> {
+        // The former KATws domain has changed hands. Keep the profile
+        // readable for old saved settings, without sending any query.
+        self.browser_url(query)?;
+        if self == Self::TheRarbg {
+            return Err("theRARBG requires JavaScript. Open the search in your browser or choose another source.".into());
+        }
         self.search_with(query, &transport::Public).await
     }
     async fn search_with(
@@ -161,14 +182,24 @@ impl Engine {
 
 fn cache_url(hash: &str) -> String {
     format!(
-        "https://itorrents.org/torrent/{}.torrent",
+        "https://itorrents.net/torrent/{}.torrent",
         hash.to_ascii_uppercase()
     )
+}
+
+/// Explicit conversion sends just the selected hash. Never send the
+/// display name, source, web seeds, or tracker list to the cache.
+pub(crate) async fn magnet_file(magnet: &str) -> Outcome<Input> {
+    let hash = magnet_hash(magnet.trim()).ok_or("Paste one magnet with a valid v1 info hash.")?;
+    transport::cached_file(&hash).await
 }
 
 /// Keep detail and metadata requests out of search. Only resolve a selected
 /// entry. A failed file verification must never fall through to another job.
 pub async fn resolve(hit: &Candidate, prefer_file: bool) -> Outcome<Input> {
+    if hit.origin == Some(Engine::KATws) {
+        return Err("KATws is retired. Select another source.".into());
+    }
     resolve_with(hit, prefer_file, &transport::Public).await
 }
 async fn resolve_with(
@@ -184,7 +215,8 @@ async fn resolve_with(
     let mut torrent = hit.torrent.clone();
     if engine.needs_details()
         && !hit.detail.is_empty()
-        && ((prefer_file && torrent.is_empty()) || (!prefer_file && magnet.is_empty()))
+        && torrent.is_empty()
+        && (prefer_file || magnet.is_empty())
     {
         let url = Url::parse(&hit.detail).map_err(|_| "Invalid result link.")?;
         let page = transport::html(fetch, engine, &url).await?;

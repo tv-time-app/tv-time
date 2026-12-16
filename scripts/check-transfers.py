@@ -27,7 +27,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN dpkg-query -W transmission-daemon qbittorrent-nox aria2 deluged deluge-web
 """,
     "alpine": """FROM alpine:3.24
-RUN apk add --no-cache transmission-daemon aria2 qbittorrent-nox
+RUN apk add --no-cache transmission-daemon aria2 qbittorrent-nox busybox-extras
 """,
 }
 COMMON = "ENV HOME=/tmp/test\nWORKDIR /tmp/test\n"
@@ -127,15 +127,18 @@ def endpoint_ready(port, kind):
     raise RuntimeError(f"{kind} failed to start")
 
 
-def run_check(artifact, kind, distro, image, fixture_file):
+def run_check(artifact, kind, distro, image, fixture_file, live=False):
     name = "tv-time-" + kind + "-" + secrets.token_hex(5)
     print(f"Testing {distro} / {kind}", flush=True)
     with Bridge(name) as bridge:
         port = bridge.server_address[1]
+        webseed = kind == "aria" and distro == "alpine"
+        init = ("mkdir -p seed; printf 'private transfer fixture\\n' > seed/verified.txt; "
+                "busybox-extras httpd -p 127.0.0.1:8147 -h /tmp/test/seed; ") if webseed else ""
         script = (
             "set -e; mkdir -p Downloads deluge; "
             "printf 'local tv-time fixture\\n' >Downloads/test.txt; "
-            + command(kind, distro, port)
+            + init + command(kind, distro, port)
         )
         container = subprocess.check_output([
             "docker", "run", "--network", "none", "--rm", "-d", "--name", name,
@@ -159,6 +162,20 @@ def run_check(artifact, kind, distro, image, fixture_file):
                        NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
             subprocess.run([artifact, "--exact", "transfers::tests::disposable_client",
                             "--ignored"], env=env, check=True, timeout=100)
+            if webseed:
+                target = "/tmp/test/Downloads/verified.txt"
+                subprocess.run(["docker", "exec", container, "test", "!", "-e", target], check=True)
+                subprocess.run([artifact, "--exact", "integrations::live::private_index_to_payload",
+                                "--ignored", "--nocapture"], env=dict(env, QA_ONLY_LOOPBACK="1"),
+                               check=True, timeout=50)
+                downloaded = subprocess.check_output(["docker", "exec", container, "cat", target])
+                if downloaded != b"private transfer fixture\n":
+                    raise RuntimeError("Downloaded payload was corrupted")
+                print("Verified the newly downloaded file byte for byte.", flush=True)
+            if live and kind == "qbit":
+                subprocess.run([artifact, "--exact", "integrations::live::ubuntu_search_save_and_handoff",
+                                "--ignored", "--nocapture"], env=dict(env, QA_ISOLATED_QBIT="1"),
+                               check=True, timeout=150)
             retained = subprocess.check_output(
                 ["docker", "exec", container, "cat", "/tmp/test/Downloads/test.txt"])
             if retained != PAYLOAD:
@@ -172,6 +189,8 @@ def run_check(artifact, kind, distro, image, fixture_file):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--distro", choices=DOCKERFILES, default=None)
+    parser.add_argument("--live-ubuntu", action="store_true",
+                        help="Search public sources for pinned Ubuntu metadata on the host and verify isolated qBittorrent handoff")
     options = parser.parse_args()
     output = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--message-format=json",
@@ -192,7 +211,7 @@ def main():
                 if distro == "bookworm":
                     kinds.append("deluge")
                 for kind in kinds:
-                    run_check(artifact, kind, distro, image, fixture_file)
+                    run_check(artifact, kind, distro, image, fixture_file, options.live_ubuntu)
             finally:
                 subprocess.run(["docker", "image", "rm", image], check=False)
 

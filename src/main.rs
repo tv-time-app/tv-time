@@ -3,6 +3,8 @@ mod appearance;
 mod artwork;
 mod charts;
 mod desktop;
+mod discover;
+mod genres;
 mod locale;
 mod media;
 mod metadata;
@@ -101,6 +103,7 @@ impl WatchFilter {
 
 #[derive(Clone, Debug)]
 enum Msg {
+    Genres(genres::Event),
     TitlePress(bool),
     DragWindow,
     ZoomWindow,
@@ -138,7 +141,12 @@ enum Msg {
     Poster(u64, u64, Option<Vec<u8>>),
     Redraw,
     Backdrop(u64, Option<u64>),
-    MorePosters,
+    MorePosters(usize),
+    SearchDue(u64),
+    GenreMenu(bool),
+    Genre(Option<String>),
+    FeedPage(u64, u32, Result<(Vec<Hit>, bool), String>),
+    RetryFeed,
     BackupFrequency(backups::Frequency),
     BackupDone(Result<(), String>),
     ClosePanel,
@@ -161,6 +169,8 @@ enum Msg {
 }
 
 struct App {
+    browse: discover::Browse,
+    genres: genres::Genres,
     title_pressed: bool,
     charts: charts::Charts,
     desktop: desktop::Desktop,
@@ -235,6 +245,7 @@ impl App {
             .library
             .shows
             .iter()
+            .filter(|s| self.library_genre_matches(s.id))
             .filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter))
             .filter(|s| match self.watch_filter {
                 WatchFilter::All => true,
@@ -384,6 +395,10 @@ impl App {
                     .to_owned(),
                 ..Default::default()
             },
+            browse: discover::Browse {
+                limit: discover::PAGE_SIZE,
+                ..Default::default()
+            },
             title_pressed: false,
             desktop: desktop::Desktop::load(store.as_ref()),
             media: Default::default(),
@@ -398,6 +413,7 @@ impl App {
             backdrop_epoch: 0,
             backdrop_attempt: None,
             rotation: 0,
+            genres: genres::Genres::load(store.as_ref()),
             backups: backups::Backups::load(store.as_ref()),
             store,
             library,
@@ -419,7 +435,7 @@ impl App {
             limit: 60,
             window: Size::new(1280., 860.),
             month_picker: None,
-            poster_limit: 30,
+            poster_limit: discover::PAGE_SIZE,
             filter: String::new(),
             watch_filter: WatchFilter::All,
             season: None,
@@ -445,6 +461,9 @@ impl App {
 
     fn cancel(&mut self) {
         self.request += 1;
+        self.browse.waiting = false;
+        self.browse.loading = false;
+        self.browse.menu = false;
         self.loading_posters.clear();
         self.pending = false;
         self.confirming = false;
@@ -462,6 +481,12 @@ impl App {
                 self.title_pressed = false;
                 return iced::window::oldest()
                     .then(|id| id.map(iced::window::toggle_maximize).unwrap_or_default());
+            }
+            Msg::Genres(e) => {
+                self.genres.update(e, self.store.as_ref());
+                if self.page == Page::Library && self.browse.library_genre.is_some() {
+                    return self.gallery_art(0);
+                }
             }
             Msg::Chart(e) => return self.chart_event(e),
             Msg::Service(e) => return self.service(*e),
@@ -483,6 +508,7 @@ impl App {
             }
             Msg::SystemMode(mode) => self.system_mode = mode,
             Msg::Setting(section) => {
+                self.browse.menu = false;
                 self.title_pressed = false;
                 self.settings = Some(section);
                 // Clear focus from search and password fields beneath the sheet.
@@ -543,6 +569,9 @@ impl App {
             }
             Msg::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use keyboard::{Key, key::Named};
+                if self.browse.menu && key.as_ref() == Key::Named(Named::Escape) {
+                    return self.update(Msg::GenreMenu(false));
+                }
                 if self.settings.is_some() {
                     return if key.as_ref() == Key::Named(Named::Escape) {
                         self.update(Msg::DismissSettings)
@@ -606,6 +635,7 @@ impl App {
                 return self.update(Msg::Filter(self.filter.clone()));
             }
             Msg::ClearFilters => {
+                self.browse.library_genre = None;
                 self.watch_filter = WatchFilter::All;
                 return self.update(Msg::Filter(String::new()));
             }
@@ -613,7 +643,7 @@ impl App {
                 self.selection = None;
                 self.confirming = false;
                 self.filter = value;
-                self.poster_limit = 30;
+                self.poster_limit = discover::PAGE_SIZE;
                 return Task::batch([
                     self.gallery_art(0),
                     operation::snap_to("gallery", operation::RelativeOffset::START),
@@ -631,10 +661,8 @@ impl App {
                     if self.page == Page::Library {
                         jobs.push(self.gallery_art(0));
                     }
-                    if self.page == Page::Discover
-                        && let Some(hits) = self.results.take()
-                    {
-                        jobs.push(self.update(Msg::Results(self.request, Ok(hits))));
+                    if self.page == Page::Discover {
+                        jobs.push(self.result_art());
                     }
                     return Task::batch(jobs);
                 }
@@ -685,26 +713,15 @@ impl App {
                 self.day = None;
                 self.error = None;
                 self.backlog = false;
-                if page == Page::Discover
-                    && self.query.is_empty()
-                    && self.results.is_none()
-                    && let Ok(client) = &self.client
-                {
-                    self.metadata.trending = false;
-                    self.pending = true;
-                    let token = self.request;
-                    return Task::batch([
-                        operation::focus("search"),
-                        Task::perform(provider::airing(client.clone()), move |r| {
-                            Msg::Results(token, r)
-                        }),
-                    ]);
-                }
                 if page == Page::Discover {
-                    if let Err(e) = &self.client {
-                        self.error = Some(e.clone());
-                    }
-                    return operation::focus("search");
+                    let load = if self.results.is_some() {
+                        self.result_art()
+                    } else if self.query.trim().is_empty() {
+                        self.start_feed(self.metadata.trending)
+                    } else {
+                        self.query_changed(self.query.clone())
+                    };
+                    return Task::batch([load, operation::focus("search")]);
                 }
                 if page == Page::Schedule {
                     return self.featured_art();
@@ -827,22 +844,25 @@ impl App {
                         .insert(id, iced::widget::image::Handle::from_bytes(bytes));
                 }
             }
-            Msg::MorePosters => {
-                let old = self.poster_limit;
-                self.poster_limit += 30;
-                return self.gallery_art(old);
+            Msg::GenreMenu(open) => self.browse.menu = open,
+            Msg::Genre(genre) => return self.set_genre(genre),
+            Msg::RetryFeed => return self.request_page(),
+            Msg::FeedPage(token, page, r)
+                if token == self.request
+                    && self.browse.next == Some(page)
+                    && self.browse.loading =>
+            {
+                return self.accept_page(page, r);
             }
-            Msg::Query(value) => {
-                self.cancel();
-                self.query = value;
-                self.metadata.trending = false;
-                self.results = None;
-                self.error = None;
-                if self.query.is_empty() {
-                    return self.update(Msg::Go(Page::Discover));
-                }
+            Msg::MorePosters(limit) => return self.load_next(limit),
+            Msg::Query(value) => return self.query_changed(value),
+            Msg::SearchDue(token)
+                if self.browse.waiting && self.request == token && self.page == Page::Discover =>
+            {
+                return self.update(Msg::Search);
             }
             Msg::Search if !self.pending && !self.query.trim().is_empty() => {
+                self.browse.waiting = false;
                 let client = match &self.client {
                     Ok(c) => c.clone(),
                     Err(e) => {
@@ -865,21 +885,8 @@ impl App {
                 match result {
                     Ok(hits) => {
                         self.posters.clear();
-                        let jobs: Vec<_> = hits
-                            .iter()
-                            .filter(|_| !self.library.hide_art)
-                            .filter_map(|h| {
-                                let id = h.id;
-                                let poster = h.poster()?;
-                                let client = self.client.as_ref().ok()?.clone();
-                                self.loading_posters.insert(id);
-                                Some(Task::perform(provider::picture(client, poster), move |p| {
-                                    Msg::Poster(token, id, p)
-                                }))
-                            })
-                            .collect();
                         self.results = Some(hits);
-                        return Task::batch(jobs);
+                        return self.result_art();
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -927,6 +934,10 @@ impl App {
                                 l.tvdb.insert(id, value);
                             }
                         }) {
+                            if let Some(hit) = self.results.iter().flatten().find(|h| h.id == id) {
+                                self.genres
+                                    .remember(id, hit.genres.clone(), self.store.as_ref());
+                            }
                             return self.update(Msg::Select(id));
                         }
                     }
@@ -942,6 +953,7 @@ impl App {
                 if self.page == Page::Discover {
                     self.page = Page::Library;
                     self.filter.clear();
+                    self.browse.library_genre = None;
                     self.watch_filter = WatchFilter::All;
                 }
                 self.day = None;

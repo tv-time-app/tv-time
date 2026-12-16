@@ -10,9 +10,10 @@ Use a single centered Settings dialog with a section list on the left and one sc
 
 ## Calendar and library
 
-- Display four to six weeks as needed. Use the device time zone and respect the selected week start. Give the current date a filled circle. A check indicates watched episodes. Open the inspector to see every item on a crowded day.
+- Display four to six weeks as needed. Use the device time zone and respect the selected week start. Give the current date a filled circle. Use thin dividers for day boundaries. Highlight only the hovered date, episode or watch control in both Month and Week. Keep today visible while hovering elsewhere. A check indicates watched episodes. Open the inspector to see every item on a crowded day.
 - At smaller sizes, show a count in place of clipped listings. Allow independent scrolling in week columns. Keep week and month navigation accessible with a detail inspector open.
-- In Library, keep the title and total saved count together. Search and one status filter share the trailing edge. Count eligible aired episodes for the filter. Upcoming-only shows are included in All shows.
+- In Library, keep the title and total saved count together. Search, genre and one status filter share the trailing edge. Count eligible aired episodes for the filter. Upcoming-only shows are included in All shows.
+- Use the same genre icon in Discover. Keep each tab’s filters independent. Search as the user types and show more titles as the bottom of the grid approaches.
 - Preserve the provider's poster colors. Keep the slot neutral until artwork exists, including offline, missing, disabled and failed requests. Leave titles and progress visible below the slot. Never replace existing data with a full loading screen.
 - Keep backgrounds flat by default. If enabled, use low-opacity show artwork. Loading shapes use a static gradient to avoid continuous redraws and unsolicited motion.
 

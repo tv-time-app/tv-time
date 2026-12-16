@@ -230,7 +230,7 @@ async fn live_public_trakt_catalog() {
     let api = Api::new(&key, None).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let id = migration::TRAKT_BASE + 1039;
-    let hits = catalog::trending(&api, dir.path()).await.unwrap();
+    let hits = catalog::trending(&api, dir.path(), 1, None).await.unwrap();
     assert!(!hits.is_empty());
     let details = catalog::details(&api, dir.path(), id, Some(79257), Language::French)
         .await

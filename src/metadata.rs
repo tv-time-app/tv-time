@@ -1,7 +1,7 @@
 //! Catalog refresh and supplemental details. No account token is required.
 //! The refresh journal and metadata caches belong to this installation.
 use crate::{
-    App, Hit, Msg, Page, Show, Store, migration, provider,
+    App, Hit, Msg, Show, Store, migration, provider,
     trakt::{Api, Outcome},
 };
 use chrono::Utc;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -37,6 +37,18 @@ pub enum Event {
     Language(Language),
     Received(u64, u64, Outcome<Details>),
     Trending,
+}
+
+/// One public catalog page. The caller owns the discovery request generation
+/// and decides whether to append results to the current selection.
+pub(crate) async fn trending_page(
+    client_id: String,
+    dir: PathBuf,
+    page: u32,
+    genre: Option<String>,
+) -> Outcome<Vec<Hit>> {
+    let api = Api::new(&client_id, None)?;
+    catalog::trending(&api, &dir, page, genre.as_deref()).await
 }
 
 pub fn msg(event: Event) -> Msg {
@@ -401,37 +413,7 @@ impl App {
                     Err(e) => self.metadata.detail_status = e,
                 }
             }
-            Event::Trending if self.services.client_id.trim().is_empty() => {
-                self.results = None;
-                self.query.clear();
-                self.metadata.trending = false;
-                return self.update(Msg::Go(Page::Discover));
-            }
-            Event::Trending => {
-                let Some(store) = &self.store else {
-                    return Task::none();
-                };
-                let dir = store.dir.clone();
-                self.cancel();
-                self.page = Page::Discover;
-                self.selection = None;
-                self.day = None;
-                self.backlog = false;
-                self.pending = true;
-                self.query.clear();
-                self.results = None;
-                self.error = None;
-                self.metadata.trending = true;
-                let request = self.request;
-                let client_id = self.services.client_id.clone();
-                return Task::perform(
-                    async move {
-                        let api = Api::new(&client_id, None)?;
-                        catalog::trending(&api, &dir).await
-                    },
-                    move |r| Msg::Results(request, r),
-                );
-            }
+            Event::Trending => return self.start_trending(),
             _ => {}
         }
         Task::none()

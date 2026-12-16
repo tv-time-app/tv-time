@@ -470,12 +470,22 @@ impl App {
                 );
             }
         } else if !s.search_note.is_empty() {
-            body = body.push(note(&s.search_note));
+            if s.browser_search().is_some() {
+                body = body.push(
+                    row![
+                        note(&s.search_note).width(Fill),
+                        ghost("Open in browser", msg(E::OpenSearch(s.search_epoch)))
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                )
+            } else {
+                body = body.push(note(&s.search_note));
+            }
         }
         if source.engine != Engine::Torznab && s.results.iter().any(|v| v.torrent.is_empty()) {
-            body = body.push(
-                note("Saving a magnet as a file requests its info hash from iTorrents.").size(13),
-            )
+            body = body
+                .push(note("Saving a magnet as a file sends its info hash to iTorrents.").size(13))
         }
         let idle = !s.searching && !s.job_pending;
         for (index, hit) in s.results.iter().enumerate() {
@@ -501,7 +511,7 @@ impl App {
             ]
             .spacing(8)
             .align_y(Center);
-            if !hit.torrent.is_empty() || hit.origin.is_some() {
+            if !hit.torrent.is_empty() || hit.origin.is_some() || hit.private_magnet_only() {
                 item = item.push(control(
                     "Save .torrent",
                     E::SelectResult(s.search_epoch, index, Selection::Save),
@@ -516,6 +526,19 @@ impl App {
                 false,
             ));
             body = body.push(item);
+            if s.share_hash == Some(index) && hit.private_magnet_only() {
+                let confirm = |allow| E::ConfirmHash(s.search_epoch, index, allow);
+                body = body.push(
+                    row![
+                        note("Share the magnet’s info hash with iTorrents to find this file?")
+                            .width(Fill),
+                        ghost("Cancel", msg(confirm(false))),
+                        control("Share hash", confirm(true), idle, true)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                );
+            }
         }
         body
     }
@@ -551,7 +574,8 @@ impl App {
         if s.show_source {
             input = self.search_fields(input);
         } else {
-            let can_add = ready && s.connected && !s.magnet.trim().is_empty();
+            let entered = !s.magnet.trim().is_empty();
+            let can_add = ready && s.connected && !s.searching && entered;
             let add = E::Run(Command::Add(Input::Magnet(s.magnet.trim().into())));
             input = input.push(
                 row![
@@ -559,11 +583,36 @@ impl App {
                         .on_input(|v| msg(E::Magnet(v)))
                         .on_submit_maybe(can_add.then(|| msg(add.clone()))),
                     control("Add magnet", add, can_add, s.connected),
-                    control("Open .torrent…", E::File, ready && s.connected, false)
+                    control(
+                        "Open .torrent…",
+                        E::File,
+                        ready && s.connected && !s.searching,
+                        false
+                    )
                 ]
                 .spacing(10)
                 .align_y(Center),
             );
+            if entered {
+                input = input.push(
+                    row![
+                        note("Saving a file sends only the magnet’s info hash to iTorrents.")
+                            .size(13)
+                            .width(Fill),
+                        control(
+                            "Save .torrent",
+                            E::SaveMagnet(s.search_epoch),
+                            !s.searching,
+                            !s.connected
+                        )
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                );
+            }
+            if !s.search_note.is_empty() {
+                input = input.push(note(&s.search_note));
+            }
         }
         if !s.automatic.is_empty() {
             let count = s.automatic.len();
@@ -575,11 +624,8 @@ impl App {
         if !s.auto_note.is_empty() {
             input = input.push(note(&s.auto_note));
         }
-        let mut content = if s.show_source {
-            column![card(input), card(self.client_fields())]
-        } else {
-            column![card(self.client_fields()), card(input)]
-        };
+        // A file can be saved without configuring a client first.
+        let mut content = column![card(input), card(self.client_fields())];
         if s.connected {
             let mut jobs = column![heading("Transfers")];
             if s.jobs.is_empty() {
@@ -730,5 +776,52 @@ mod tests {
         });
         app.services.search_note = "Checking transfer…".into();
         inspect(&app, "checking-transfer", "Northbound S01E01");
+    }
+
+    #[test]
+    fn compact_transfer_fallbacks_need_a_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().into()));
+        app.window = Size::new(820., 590.);
+        app.page = Page::Transfers;
+        let magnet = format!("magnet:?xt=urn:btih:{:040x}", 1);
+        let _ = app.service(E::Magnet(magnet.clone()));
+        inspect(&app, "save-magnet", "Save .torrent");
+        let mut screen = Simulator::with_size(Default::default(), app.window, app.view());
+        screen.click("Save .torrent").unwrap();
+        assert!(
+            screen
+                .into_messages()
+                .any(|m| matches!(m,Msg::Service(e) if matches!(*e,E::SaveMagnet(_))))
+        );
+        assert!(!app.services.connected && !app.services.searching);
+        let _ = app.service(E::Indexer);
+        app.services.results.push(indexer::Candidate {
+            title: "Bay S01E01".into(),
+            magnet,
+            ..Default::default()
+        });
+        let _ = app.service(E::SelectResult(
+            app.services.search_epoch,
+            0,
+            Selection::Save,
+        ));
+        inspect(&app, "private-save", "Share hash");
+        assert!(!app.services.searching);
+        let _ = app.service(E::Engine(Engine::TheRarbg));
+        let _ = app.service(E::SourceEdit("term", "Bay S01E01".into()));
+        let _ = app.service(E::Matches(
+            app.services.search_epoch,
+            None,
+            Err("This source requires JavaScript.".into()),
+        ));
+        inspect(&app, "browser-search", "Open in browser");
+        let mut screen = Simulator::with_size(Default::default(), app.window, app.view());
+        screen.click("Open in browser").unwrap();
+        assert!(
+            screen
+                .into_messages()
+                .any(|m| matches!(m,Msg::Service(e) if matches!(*e,E::OpenSearch(_))))
+        );
     }
 }

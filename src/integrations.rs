@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod live;
+
 use super::*;
 use crate::{
     migration::Review,
@@ -37,6 +40,8 @@ pub struct Services {
     pub searching: bool,
     pub results: Vec<indexer::Candidate>,
     pub search_note: String,
+    pub share_hash: Option<usize>,
+    pub(crate) failed_search: bool,
     pub search_epoch: u64,
     pub show_source: bool,
     pub automatic: std::collections::HashSet<u64>,
@@ -62,8 +67,12 @@ pub enum Event {
     ClientId(String),
     Indexer,
     Engine(sources::Engine),
+    OpenSearch(u64),
+    SaveMagnet(u64),
+    ConfirmHash(u64, usize, bool),
     SelectResult(u64, usize, Selection),
     Resolved(u64, Selection, Outcome<Input>),
+    DestinationChosen(u64, Outcome<Option<TorrentDestination>>),
     TorrentSaved(u64, Outcome<Option<PathBuf>>),
     EditClient,
     Filters,
@@ -167,7 +176,13 @@ fn save_torrent(path: &std::path::Path, bytes: &[u8]) -> Outcome<()> {
     Ok(())
 }
 
-async fn choose_torrent(input: Input) -> Outcome<Option<PathBuf>> {
+#[derive(Clone)]
+pub struct TorrentDestination {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+async fn choose_torrent(input: Input) -> Outcome<Option<TorrentDestination>> {
     let hash = input.hash()?;
     let Input::File(bytes) = input else {
         return Err("This result only provides a magnet link.".into());
@@ -180,9 +195,10 @@ async fn choose_torrent(input: Input) -> Outcome<Option<PathBuf>> {
     else {
         return Ok(None);
     };
-    let path = file.path().to_owned();
-    save_torrent(&path, &bytes)?;
-    Ok(Some(path))
+    Ok(Some(TorrentDestination {
+        path: file.path().to_owned(),
+        bytes,
+    }))
 }
 impl Services {
     fn api(&self) -> Outcome<Api> {
@@ -194,8 +210,11 @@ impl Services {
         self.search_epoch += 1;
         self.results.clear();
         self.search_note.clear();
+        self.share_hash = None;
+        self.failed_search = false;
     }
     pub fn leave_transfers(&mut self) {
+        self.share_hash = None;
         if self.target.take().is_some() || self.searching {
             self.term.clear();
             self.magnet.clear();
@@ -232,7 +251,44 @@ impl Services {
         self.pending_magnet = None;
         self.pending_removal = None;
     }
+    pub fn browser_search(&self) -> Option<url::Url> {
+        if !self.failed_search || !self.show_source || self.searching || self.term.trim().is_empty()
+        {
+            return None;
+        }
+        // Rebuild from a known provider and the current user's search. Never
+        // open URLs embedded in a response, an error or a Torznab config.
+        self.source.engine.browser_url(&self.term).ok()
+    }
+
+    fn save_magnet(&mut self, magnet: String) -> Task<Msg> {
+        self.share_hash = None;
+        self.failed_search = false;
+        let Some(hash) = sources::magnet_hash(magnet.trim()) else {
+            self.search_note = "Paste a single magnet with a valid v1 info hash.".into();
+            return Task::none();
+        };
+        self.searching = true;
+        self.search_epoch += 1;
+        let epoch = self.search_epoch;
+        self.search_note = "Checking torrent metadata…".into();
+        Task::perform(
+            async move {
+                // Keep the user-supplied URI, including any private tracker keys,
+                // out of the task and the provider entirely.
+                let public_id = format!("magnet:?xt=urn:btih:{hash}");
+                let input = sources::magnet_file(&public_id).await?;
+                if !matches!(&input, Input::File(_)) || input.hash()? != hash {
+                    return Err("The retrieved file does not match this magnet.".into());
+                }
+                Ok(input)
+            },
+            move |result| msg(Event::Resolved(epoch, Selection::Save, result)),
+        )
+    }
     fn resolve_hit(&mut self, hit: indexer::Candidate, selection: Selection) -> Task<Msg> {
+        self.share_hash = None;
+        self.failed_search = false;
         self.searching = true;
         self.search_epoch += 1;
         let epoch = self.search_epoch;
@@ -534,8 +590,33 @@ impl App {
             }
             Indexer => {
                 s.show_source = !s.show_source;
-                if !s.show_source {
-                    s.reset_search();
+                s.reset_search();
+            }
+            OpenSearch(epoch) if s.search_epoch == epoch && self.page == Page::Transfers => {
+                if let Some(url) = s.browser_search() {
+                    open::that_detached(url.as_str()).map_err(|_| "Could not open the browser.")?;
+                }
+            }
+            SaveMagnet(epoch)
+                if s.search_epoch == epoch
+                    && !s.show_source
+                    && !s.searching
+                    && self.page == Page::Transfers =>
+            {
+                return Ok(s.save_magnet(s.magnet.clone()));
+            }
+            ConfirmHash(epoch, index, allow)
+                if s.search_epoch == epoch
+                    && s.share_hash == Some(index)
+                    && s.show_source
+                    && !s.searching
+                    && self.page == Page::Transfers =>
+            {
+                s.share_hash = None;
+                if allow
+                    && let Some(hit) = s.results.get(index).filter(|hit| hit.private_magnet_only())
+                {
+                    return Ok(s.save_magnet(hit.magnet.clone()));
                 }
             }
             Engine(engine) if engine != s.source.engine => {
@@ -617,7 +698,8 @@ impl App {
                     if s.automatic.is_empty()
                         || !s.connected
                         || s.target.is_some()
-                        || s.show_source && self.page == Page::Transfers
+                        || (s.show_source || !s.magnet.trim().is_empty())
+                            && self.page == Page::Transfers
                         || s.preview.is_some()
                         || s.busy.is_some()
                     {
@@ -665,6 +747,7 @@ impl App {
                         if auto.is_some() {
                             s.auto_note = e;
                         } else {
+                            s.failed_search = true;
                             s.search_note = e;
                         }
                         return Ok(Task::none());
@@ -696,6 +779,7 @@ impl App {
                     }
                     s.auto_note = "No eligible automatic match. Retrying in 15 minutes.".into();
                 } else {
+                    s.failed_search = hits.is_empty();
                     s.search_note = match hits.len() {
                         0 => "No matches. Check your search and filters.".into(),
                         1 => "1 match".into(),
@@ -712,6 +796,10 @@ impl App {
                         || s.connected && matches!(selection, Selection::Add)) =>
             {
                 let hit = s.results.get(index).ok_or("Refresh your search.")?.clone();
+                if matches!(selection, Selection::Save) && hit.private_magnet_only() {
+                    s.share_hash = Some(index);
+                    return Ok(Task::none());
+                }
                 return Ok(s.resolve_hit(hit, selection));
             }
             Resolved(epoch, selection, result) if epoch == s.search_epoch && s.searching => {
@@ -722,6 +810,7 @@ impl App {
                         if matches!(selection, Selection::Automatic(..)) {
                             s.auto_note = reason
                         } else {
+                            s.failed_search = s.show_source;
                             s.search_note = reason
                         }
                         return Ok(Task::none());
@@ -732,7 +821,7 @@ impl App {
                         s.searching = true;
                         s.search_note = "Choose a destination…".into();
                         return Ok(Task::perform(choose_torrent(input), move |v| {
-                            msg(TorrentSaved(epoch, v))
+                            msg(DestinationChosen(epoch, v))
                         }));
                     }
                     Selection::Add => {
@@ -778,6 +867,26 @@ impl App {
                     }
                 }
             }
+            // Ignore a late save dialog when its source was changed or closed.
+            DestinationChosen(epoch, result) if epoch == s.search_epoch && s.searching => {
+                let dest = match result {
+                    Ok(Some(v)) => v,
+                    Ok(None) => return Ok(self.service(TorrentSaved(epoch, Ok(None)))),
+                    Err(reason) => return Ok(self.service(TorrentSaved(epoch, Err(reason)))),
+                };
+                s.search_note = "Saving torrent file…".into();
+                return Ok(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            save_torrent(&dest.path, &dest.bytes)?;
+                            Ok(Some(dest.path))
+                        })
+                        .await
+                        .map_err(|_| "Could not save the torrent file.")?
+                    },
+                    move |result| msg(TorrentSaved(epoch, result)),
+                ));
+            }
             TorrentSaved(epoch, result) if epoch == s.search_epoch => {
                 s.searching = false;
                 s.search_note = match result {
@@ -810,7 +919,10 @@ impl App {
                 s.edit();
                 s.config.password = v;
             }
-            Magnet(v) => s.magnet = v,
+            Magnet(v) if s.magnet != v => {
+                s.reset_search();
+                s.magnet = v;
+            }
             SaveClient => {
                 transfers::endpoint(&s.config.host)?;
                 if s.source.configured() {
@@ -1426,5 +1538,165 @@ mod tests {
             assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(_,0,Selection::Save)))));
             assert!(!app.services.connected && !app.services.job_pending);
         }
+    }
+
+    #[test]
+    fn browser_fallback_uses_only_the_current_public_search() {
+        let (_dir, mut app) = fixture();
+        app.page = Page::Transfers;
+        app.services.source.url = "https://private.invalid/api".into();
+        app.services.source.key = "private-key".into();
+        let _ = app.service(Event::Indexer);
+        let _ = app.service(Event::SourceEdit("term", "Bay & Harbor".into()));
+        for engine in [
+            sources::Engine::Torznab,
+            sources::Engine::KATws,
+            sources::Engine::Nyaa,
+        ] {
+            let _ = app.service(Event::Engine(engine));
+            assert!(app.services.browser_search().is_none());
+            let epoch = app.services.search_epoch;
+            let _ = app.service(Event::Matches(
+                epoch,
+                None,
+                Err("Failed https://untrusted.invalid".into()),
+            ));
+            let preview = app.services.browser_search();
+            if engine == sources::Engine::Nyaa {
+                let url = preview.unwrap();
+                assert_eq!(url.scheme(), "https");
+                assert_eq!(url.host_str(), Some("nyaa.si"));
+                assert!(
+                    url.query_pairs()
+                        .any(|(k, v)| k == "q" && v == "Bay & Harbor")
+                );
+                assert!(!url.as_str().contains("private"));
+                let _ = app.service(Event::SourceEdit("term", "Something else".into()));
+                assert!(app.services.browser_search().is_none());
+                // A late search callback cannot reactivate a stale fallback.
+                let _ = app.service(Event::Matches(epoch, None, Err("Timed out".into())));
+                assert!(app.services.browser_search().is_none());
+            } else {
+                assert!(preview.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn private_feed_magnets_require_explicit_permission_per_result() {
+        let (_dir, mut app) = fixture();
+        app.page = Page::Transfers;
+        let _ = app.service(Event::Indexer);
+        app.services.results.push(indexer::Candidate {
+            magnet: format!(
+                "magnet:?xt=urn:btih:{:040x}&tr=https://tracker.invalid/private",
+                3
+            ),
+            ..Default::default()
+        });
+        let epoch = app.services.search_epoch;
+        let _ = app.service(Event::SelectResult(epoch, 0, Selection::Save));
+        assert_eq!(app.services.share_hash, Some(0));
+        assert!(!app.services.searching);
+        let _ = app.service(Event::ConfirmHash(epoch, 0, false));
+        let _ = app.service(Event::ConfirmHash(epoch, 0, true));
+        assert!(!app.services.searching);
+        let _ = app.service(Event::SelectResult(epoch, 0, Selection::Save));
+        let _ = app.service(Event::ConfirmHash(epoch, 1, true));
+        assert!(!app.services.searching);
+        // Never poll the live cache in an offline test.
+        drop(app.service(Event::ConfirmHash(epoch, 0, true)));
+        assert!(app.services.searching && app.services.share_hash.is_none());
+        let pending = app.services.search_epoch;
+        let _ = app.service(Event::Engine(sources::Engine::Nyaa));
+        let _ = app.service(Event::Resolved(
+            pending,
+            Selection::Save,
+            Err("Late".into()),
+        ));
+        assert!(app.services.search_note.is_empty() && !app.services.searching);
+        assert!(app.library.transfers.is_empty());
+    }
+
+    #[test]
+    fn pasted_magnets_are_opt_in_and_a_new_input_invalidates_the_lookup() {
+        let (_dir, mut app) = fixture();
+        app.page = Page::Transfers;
+        let link = format!(
+            "magnet:?xt=urn:btih:{:040x}&dn=Bay&tr=https://private.invalid/key",
+            5
+        );
+        for invalid in [
+            "https://not-a-magnet.invalid".to_owned(),
+            format!("{link}&xt=urn:btih:{:040x}", 6),
+        ] {
+            let _ = app.service(Event::Magnet(invalid));
+            let _ = app.service(Event::SaveMagnet(app.services.search_epoch));
+            assert!(!app.services.searching && app.services.search_note.contains("single magnet"));
+        }
+        let _ = app.service(Event::Magnet(link.clone()));
+        assert!(
+            !app.services.searching
+                && app.services.search_note.is_empty()
+                && !app.services.connected
+        );
+        let epoch = app.services.search_epoch;
+        drop(app.service(Event::SaveMagnet(epoch)));
+        let pending = app.services.search_epoch;
+        assert!(app.services.searching);
+        let _ = app.service(Event::Magnet(String::new()));
+        let _ = app.service(Event::Resolved(
+            pending,
+            Selection::Save,
+            Err("Old lookup".into()),
+        ));
+        assert!(!app.services.searching && app.services.search_note.is_empty());
+        let _ = app.service(Event::Magnet(link));
+        drop(app.service(Event::SaveMagnet(app.services.search_epoch)));
+        let _ = app.service(Event::Resolved(
+            app.services.search_epoch,
+            Selection::Save,
+            Err("No cached file".into()),
+        ));
+        assert_eq!(app.services.search_note, "No cached file");
+        assert!(!app.services.searching && !app.services.job_pending);
+    }
+
+    #[tokio::test]
+    async fn save_dialog_cancellation_and_a_late_choice_do_not_write_files() {
+        let (dir, mut app) = fixture();
+        app.page = Page::Transfers;
+        let bytes =
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee"
+                .to_vec();
+        let hash = Input::File(bytes.clone()).hash().unwrap();
+        let dest = dir.path().join("test.torrent");
+        let choice = |epoch| {
+            Event::DestinationChosen(
+                epoch,
+                Ok(Some(TorrentDestination {
+                    path: dest.clone(),
+                    bytes: bytes.clone(),
+                })),
+            )
+        };
+        let _ = app.service(Event::Magnet(format!("magnet:?xt=urn:btih:{hash}")));
+        let epoch = app.services.search_epoch;
+        drop(app.service(Event::SaveMagnet(epoch)));
+        let cancelled = app.services.search_epoch;
+        drive(&mut app, Event::DestinationChosen(cancelled, Ok(None))).await;
+        assert!(!app.services.searching && !dest.exists());
+        drop(app.service(Event::SaveMagnet(cancelled)));
+        let stale = app.services.search_epoch;
+        let _ = app.service(Event::Magnet(format!(
+            "magnet:?xt=urn:btih:{hash}&dn=Other"
+        )));
+        drive(&mut app, choice(stale)).await;
+        assert!(!dest.exists());
+        drop(app.service(Event::SaveMagnet(app.services.search_epoch)));
+        let fresh = app.services.search_epoch;
+        drive(&mut app, choice(fresh)).await;
+        assert_eq!(std::fs::read(dest).unwrap(), bytes);
+        assert!(!app.services.searching && app.library.transfers.is_empty());
     }
 }

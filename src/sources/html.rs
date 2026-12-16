@@ -155,7 +155,7 @@ impl Layout {
     }
 }
 
-fn magnet_hash(s: &str) -> Option<String> {
+pub(crate) fn magnet_hash(s: &str) -> Option<String> {
     if s.len() > 8192 || !s.starts_with("magnet:?") {
         return None;
     }
@@ -295,6 +295,23 @@ pub(super) fn parse(engine: Engine, url: &Url, page: &str) -> Outcome<Vec<Candid
                 .take(500)
                 .filter_map(|el| row(engine, url, &layout, el)),
         );
+    }
+    if out.is_empty() {
+        let title = doc
+            .select(&css("title, noscript"))
+            .map(text)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        if title.contains("just a moment")
+            || title.contains("enable javascript")
+            || title.contains("checking your browser")
+            || title.contains("one moment...")
+        {
+            return Err(format!(
+                "{engine} needs a browser. Open the search in your browser or choose another source."
+            ));
+        }
     }
     if out.is_empty() && !has_no_results(&doc) {
         return Err(format!(

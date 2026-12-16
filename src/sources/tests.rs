@@ -1,4 +1,4 @@
-//! Entirely synthetic HTML and metainfo. These tests never contact a public provider.
+//! Synthetic HTML and metainfo except for the explicitly ignored Ubuntu check.
 use super::*;
 use Engine::*;
 use std::{cell::RefCell, collections::VecDeque};
@@ -144,9 +144,7 @@ async fn all_native_profiles_search_then_resolve_magnet_and_verified_file() {
             if prefer_file {
                 let target = match engine {
                     Nyaa => "https://nyaa.si/download/17.torrent".to_owned(),
-                    X1337 => format!("https://itorrents.net/torrent/{expected}.torrent"),
                     LimeTorrents => "https://www.limetorrents.fun/dl/file.torrent".to_owned(),
-                    TorrentDownloads => format!("https://itorrents.org/torrent/{expected}.torrent"),
                     _ => cache_url(&expected),
                 };
                 script.torrent(&target, INFO);
@@ -278,4 +276,103 @@ async fn no_network_for_invalid_origins_or_disagreeing_cache_and_magnet_hashes()
             .is_err()
     );
     script.done();
+}
+
+#[tokio::test]
+#[ignore = "Public Ubuntu 26.04 desktop .torrent metadata only. No client or peers."]
+async fn live_ubuntu_magnet_metadata() {
+    // v1 info hash of releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso.torrent.
+    const HASH: &str = "dafc8c076ca2f3ed376eeae7c76a0d6be2415c45";
+    let magnet = format!("magnet:?xt=urn:btih:{HASH}&dn=ubuntu-26.04-desktop-amd64.iso");
+    let file = magnet_file(&magnet).await.unwrap();
+    assert_eq!(file.hash().unwrap(), HASH);
+    assert!(matches!(file, Input::File(_)));
+}
+
+#[test]
+fn cache_urls_use_only_the_uppercase_hash_over_https() {
+    let value = hash();
+    let base = LimeTorrents.base().unwrap();
+    for host in ["itorrents.net", "itorrents.org"] {
+        for scheme in ["http", "https"] {
+            let link =
+                format!("{scheme}://{host}/torrent/{value}.torrent?title=fixture&token=unused");
+            let expected = format!(
+                "https://itorrents.net/torrent/{}.torrent",
+                value.to_ascii_uppercase()
+            );
+            assert_eq!(
+                transport::link(LimeTorrents, &base, &link, true),
+                Some(expected)
+            );
+        }
+    }
+    for spec in [
+        "https://bad.itorrents.net",
+        "ftp://itorrents.org",
+        "https://user@itorrents.net",
+        "http://itorrents.org:9091",
+        "http://itorrents.net.invalid",
+    ] {
+        let link = format!("{spec}/torrent/{value}.torrent");
+        assert!(transport::link(LimeTorrents, &base, &link, true).is_none());
+    }
+}
+
+#[tokio::test]
+async fn direct_files_skip_optional_details_and_are_hash_checked() {
+    let fixture = Script::default();
+    let expected = hash();
+    let url = cache_url(&expected);
+    let hit = Candidate {
+        origin: Some(LimeTorrents),
+        detail: "https://www.limetorrents.fun/unused".into(),
+        torrent: format!("http://itorrents.org/torrent/{expected}.torrent"),
+        ..Default::default()
+    };
+    fixture.torrent(&url, INFO);
+    let input = resolve_with(&hit, false, &fixture).await.unwrap();
+    assert_eq!(input.hash().unwrap(), expected);
+    fixture.done();
+}
+
+#[tokio::test]
+async fn unavailable_and_retired_profiles_do_not_submit_automated_queries() {
+    for engine in [KATws, Torznab] {
+        assert!(engine.browser_url("Ubuntu").is_err());
+    }
+    assert!(
+        KATws
+            .search("Ubuntu")
+            .await
+            .err()
+            .unwrap()
+            .contains("retired")
+    );
+    assert!(TheRarbg.browser_url("Ubuntu").is_ok());
+    assert!(
+        TheRarbg
+            .search("Ubuntu")
+            .await
+            .err()
+            .unwrap()
+            .contains("JavaScript")
+    );
+    assert_eq!(
+        FileMood.browser_url("Ubuntu Desktop").unwrap().as_str(),
+        "https://filemood.com/result?q=ubuntu+desktop+in:title"
+    );
+}
+
+#[tokio::test]
+async fn pasted_magnets_reject_ambiguous_handoffs_before_network() {
+    let good = format!("magnet:?xt=urn:btih:{}", hash());
+    for input in [
+        "https://example.org",
+        "magnet:?dn=Name",
+        &format!("{good}&xt=urn:btih:{}", "a".repeat(40)),
+        &format!("{good}\n{good}"),
+    ] {
+        assert!(magnet_file(input).await.is_err());
+    }
 }

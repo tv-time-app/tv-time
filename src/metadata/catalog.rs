@@ -318,30 +318,78 @@ pub(super) async fn details(
     Ok(detail)
 }
 
-pub(super) async fn trending(api: &Api, dir: &Path) -> Outcome<Vec<Hit>> {
-    let path = dir.join("trending.json");
+// Trakt expects genre slugs, whereas TVmaze and the desktop use display names.
+// Only a normalized slug may enter a cache filename, never raw UI text.
+fn genre_slug(display: &str) -> Outcome<String> {
+    let normalized = display.trim().to_ascii_lowercase().replace('&', " and ");
+    let slug = normalized
+        .split([' ', '-', '_'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = match slug.as_str() {
+        "sci-fi" | "scifi" | "sciencefiction" => "science-fiction",
+        "sports" | "sport" | "sports-event" => "sporting-event",
+        "children's" | "kids" => "children",
+        "reality-tv" | "reality-show" => "reality",
+        "miniseries" => "mini-series",
+        "talkshow" => "talk-show",
+        "gameshow" => "game-show",
+        "home-garden" => "home-and-garden",
+        "soap-opera" => "soap",
+        slug => slug,
+    };
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+    {
+        return Err("Invalid Trakt genre.".into());
+    }
+    Ok(slug.into())
+}
+
+pub(super) async fn trending(
+    api: &Api,
+    dir: &Path,
+    page: u32,
+    genre: Option<&str>,
+) -> Outcome<Vec<Hit>> {
+    api.validate()?;
+    if page == 0 {
+        return Err("Trending pages start at 1.".into());
+    }
+    let genre = genre.map(genre_slug).transpose()?;
+    // Never read pre-genre cache entries. Their hits carry no genre data.
+    let path = dir.join(format!(
+        "trending-v2-{page}-{}.json",
+        genre.as_deref().unwrap_or("_")
+    ));
     let now = Utc::now().timestamp();
     if let Some((hits, at)) = cached::<Vec<Hit>>(&path)
         && (0..86_400).contains(&(now.saturating_sub(at)))
-        && !api.id.is_empty()
     {
         return Ok(hits);
     }
-    let entries = api
-        .get("/shows/trending?limit=24&extended=full,images")
-        .await?;
+    let mut request = api
+        .request("/shows/trending", None)?
+        .query(&[("limit", 24), ("page", page)])
+        .query(&[("extended", "full,images")]);
+    if let Some(slug) = genre.as_deref() {
+        request = request.query(&[("genres", slug)]);
+    }
+    let entries: Vec<Value> = crate::trakt::send(request).await?;
     let mut ids = HashSet::new();
     let mut tvdb = HashSet::new();
     let hits: Vec<_> = entries
-        .as_array()
-        .ok_or("Invalid trending list.")?
         .iter()
         .filter_map(|row| Hit::from_trakt(&row["show"]))
         .filter(|hit| ids.insert(hit.id) && hit.tvdb().is_none_or(|id| tvdb.insert(id)))
         .take(24)
         .collect();
-    if hits.is_empty() {
-        return Err("No trending shows available.".into());
+    // An empty array marks the end of pagination. A malformed response must
+    // remain retryable and must not poison the cache with a false endpoint.
+    if hits.is_empty() && !entries.is_empty() {
+        return Err("Invalid trending list.".into());
     }
     let _ = write(&path, &(&hits, now));
     Ok(hits)

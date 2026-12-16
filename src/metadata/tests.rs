@@ -200,7 +200,7 @@ async fn trending_reuses_tvdb_and_deduplicates_for_a_day() {
         {"show":{"ids":{"trakt":6},"title":"Storm"}},
         {"show":{"ids":{"trakt":0},"title":"Invalid"}}
     ])).await;
-    let hits = catalog::trending(&api, dir.path()).await.unwrap();
+    let hits = catalog::trending(&api, dir.path(), 1, None).await.unwrap();
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].id, migration::TRAKT_BASE + 5);
     assert!(hits[0].poster().is_none());
@@ -212,7 +212,13 @@ async fn trending_reuses_tvdb_and_deduplicates_for_a_day() {
     });
     library.tvdb.insert(2, 72);
     assert_eq!(hits[0].saved_id(&library), Some(2));
-    assert_eq!(catalog::trending(&api, dir.path()).await.unwrap().len(), 2);
+    assert_eq!(
+        catalog::trending(&api, dir.path(), 1, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -256,7 +262,7 @@ fn language_changes_invalidate_in_flight_details_and_trending_has_a_keyless_fall
     assert!(app.metadata.loading && app.metadata.details(2).is_none());
     app.services.client_id.clear();
     let _ = app.metadata_event(Event::Trending);
-    assert!(app.pending && !app.metadata.trending && app.page == Page::Discover);
+    assert!(app.pending && !app.metadata.trending && app.page == crate::Page::Discover);
     drop(app);
     assert_eq!(saved_store(&dir).metadata.language, Language::Arabic);
 }
@@ -278,4 +284,125 @@ async fn translated_details_remain_readable_when_catalog_goes_offline() {
         .unwrap();
     assert_eq!(cached.title, "المد والجزر");
     assert!(cached.note.contains("saved"));
+}
+
+#[tokio::test]
+async fn trending_pages_use_genre_slugs_and_cache_each_scope_separately() {
+    let server = MockServer::start().await;
+    let api = api(&server);
+    let dir = tempfile::tempdir().unwrap();
+    // Simulate a fresh legacy cache from before genre support.
+    write(
+        &dir.path().join("trending.json"),
+        &(Vec::<Hit>::new(), Utc::now().timestamp()),
+    )
+    .unwrap();
+    for (page, genre, title) in [
+        ("1", "science-fiction", "Planet"),
+        ("2", "science-fiction", "Moon"),
+        ("1", "drama", "River"),
+    ] {
+        let response = json!([{"show":{"ids":{"trakt":12},"title":title,"genres":[genre]}}]);
+        Mock::given(method("GET"))
+            .and(path("/shows/trending"))
+            .and(query_param("page", page))
+            .and(query_param("limit", "24"))
+            .and(query_param("extended", "full,images"))
+            .and(query_param("genres", genre))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    for (page, genre, title) in [
+        (1, "Science-Fiction", "Planet"),
+        (2, "Sci Fi", "Moon"),
+        (1, "Drama", "River"),
+        (1, "sci-fi", "Planet"),
+        (2, "science fiction", "Moon"),
+        (1, " DRAMA ", "River"),
+    ] {
+        let hits = catalog::trending(&api, dir.path(), page, Some(genre))
+            .await
+            .unwrap();
+        assert_eq!(hits[0].name, title);
+        assert_eq!(
+            hits[0].genres[0],
+            if title == "River" {
+                "drama"
+            } else {
+                "science-fiction"
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn trending_stops_on_empty_pages_and_retries_failed_requests() {
+    let server = MockServer::start().await;
+    let api = api(&server);
+    let dir = tempfile::tempdir().unwrap();
+    let page = || catalog::trending(&api, dir.path(), 3, None);
+    Mock::given(path("/shows/trending"))
+        .and(query_param("page", "3"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(page().await.is_err());
+    Mock::given(path("/shows/trending"))
+        .and(query_param("page", "3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(page().await.unwrap().is_empty());
+    assert!(page().await.unwrap().is_empty());
+    assert!(catalog::trending(&api, dir.path(), 0, None).await.is_err());
+    assert!(
+        catalog::trending(&api, dir.path(), 1, Some("../drama"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn trending_rechecks_after_one_day() {
+    let server = MockServer::start().await;
+    let api = api(&server);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trending-v2-1-drama.json");
+    let stale = Utc::now().timestamp() - 86_400;
+    write(&path, &(Vec::<Hit>::new(), stale)).unwrap();
+    get(
+        &server,
+        "/shows/trending",
+        json!([{"show":{"ids":{"trakt":90},"title":"Night","genres":["drama"]}}]),
+    )
+    .await;
+    let hits = catalog::trending(&api, dir.path(), 1, Some("Drama"))
+        .await
+        .unwrap();
+    assert_eq!(hits[0].name, "Night");
+}
+
+#[tokio::test]
+#[ignore = "Requires TV_TIME_TRAKT_CLIENT_ID. Reads public trending shows only."]
+async fn live_public_trakt_trending_pages() {
+    let key = std::env::var("TV_TIME_TRAKT_CLIENT_ID").expect("Supply a public Trakt client ID");
+    let dir = tempfile::tempdir().unwrap();
+    let read = |page| trending_page(key.clone(), dir.path().into(), page, Some("Drama".into()));
+    let first = read(1).await.unwrap();
+    let second = read(2).await.unwrap();
+    assert!(first.len() <= 24 && !first.is_empty());
+    assert!(second.len() <= 24 && !second.is_empty());
+    let ids: HashSet<_> = first.iter().map(|show| show.id).collect();
+    assert!(second.iter().any(|show| !ids.contains(&show.id)));
+    assert!(
+        first
+            .iter()
+            .chain(&second)
+            .all(|hit| hit.genres.iter().any(|g| g.eq_ignore_ascii_case("drama")))
+    );
 }

@@ -310,7 +310,7 @@ async fn live_desktop_follow_review_restore() {
     app.library.hide_art = true;
     app.page = Page::Discover;
     run(&mut app, Msg::Query("Planet Earth".into())).await;
-    run(&mut app, Msg::Search).await;
+
     let hit = app
         .results
         .as_ref()
@@ -522,4 +522,232 @@ fn titlebar_clicks_and_tab_clicks_are_distinct() {
         sim.into_messages().collect::<Vec<_>>().as_slice(),
         [Msg::Go(Page::Library) | Msg::TitlePress(false), ..]
     ));
+}
+
+#[test]
+fn discovery_debounces_typing_and_rejects_old_requests() {
+    let (_dir, mut app) = fixture();
+    let _ = app.update(Msg::Go(Page::Discover));
+    let mut ui = render(&app);
+    ui.click(iced::widget::Id::new("search")).unwrap();
+    ui.typewrite("Earth");
+    assert!(ui.find("Search").is_err());
+    let edits = ui
+        .into_messages()
+        .filter_map(|msg| {
+            if let Msg::Query(value) = msg {
+                Some(value)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edits.last().unwrap(), "Earth");
+    let mut tickets = vec![];
+    for query in edits {
+        let _ = app.update(Msg::Query(query));
+        tickets.push(app.request);
+    }
+    let latest = tickets.pop().unwrap();
+    for ticket in tickets {
+        let _ = app.update(Msg::SearchDue(ticket));
+        assert!(app.browse.waiting && !app.pending);
+    }
+    let _ = app.update(Msg::SearchDue(latest));
+    assert!(app.pending && !app.browse.waiting);
+    let previous = app.request;
+    let _ = app.update(Msg::Query("Earth II".into()));
+    let _ = app.update(Msg::Results(previous, Err("late".into())));
+    assert!(app.error.is_none() && app.results.is_none());
+    let ticket = app.request;
+    let _ = app.update(Msg::Search);
+    let generation = app.request;
+    let _ = app.update(Msg::SearchDue(ticket));
+    assert_eq!(generation, app.request);
+    let _ = app.update(Msg::Query("   ".into()));
+    assert!(app.query.is_empty() && app.browse.loading && !app.browse.waiting);
+    let _ = app.update(Msg::Go(Page::Library));
+    let _ = app.update(Msg::FeedPage(generation, 1, Ok((vec![], false))));
+    assert!(app.results.is_none() && !app.browse.loading);
+}
+
+fn click_genre(app: &mut App) {
+    let mut sim = render(app);
+    sim.click(iced::widget::Id::new("genre-button")).unwrap();
+    for msg in sim.into_messages().collect::<Vec<_>>() {
+        let _ = app.update(msg);
+    }
+    assert!(app.browse.menu);
+}
+
+#[test]
+fn genres_combine_with_library_filters_and_discovery_independently() {
+    let (_dir, mut app) = fixture();
+    app.library.hide_art = true;
+    app.window = Size::new(1160., 762.);
+    for id in 0..5 {
+        app.genres.remember(
+            id,
+            vec![if id == 1 { "comedy" } else { "drama" }.to_owned()],
+            app.store.as_ref(),
+        )
+    }
+    click(&mut app, "Library");
+    click_genre(&mut app);
+    snapshot(&app, "library-genres");
+    click(&mut app, "Comedy");
+    assert!(!app.browse.menu);
+    assert_eq!(app.visible_shows().len(), 1);
+    let _ = app.update(Msg::Filter("North".into()));
+    assert!(app.visible_shows().is_empty());
+    let _ = app.update(Msg::Filter("Blue".into()));
+    assert_eq!(app.visible_shows()[0].id, 1);
+    click(&mut app, "Discover");
+    assert!(app.current_genre().is_none());
+    let _ = app.update(Msg::Query("Trial".into()));
+    let _ = app.update(Msg::Search);
+    let hits=serde_json::from_value(serde_json::json!([
+        {"id":34, "name":"Trial One","genres":["Action"]},{"id":35,"name":"Trial Two","genres":["Drama"]}
+    ])).unwrap();
+    let _ = app.update(Msg::Results(app.request, Ok(hits)));
+    click_genre(&mut app);
+    snapshot(&app, "discover-genres");
+    click(&mut app, "Action");
+    let mut view = render(&app);
+    view.find("Trial One").unwrap();
+    assert!(view.find("Trial Two").is_err());
+    drop(view);
+    click(&mut app, "Library");
+    assert_eq!(app.current_genre(), Some("Comedy"));
+    assert_eq!(app.visible_shows().len(), 1);
+}
+
+#[test]
+fn scrolling_fetches_one_new_batch_for_each_gallery() {
+    let (_dir, mut app) = fixture();
+    app.library.hide_art = true;
+    for i in 10..86 {
+        app.library.merge(Show {
+            id: i,
+            name: format!("Series {i}"),
+            episodes: vec![],
+        })
+    }
+    let hits = serde_json::from_value::<Vec<Hit>>(serde_json::Value::Array(
+        (0..90)
+            .map(|i| serde_json::json!({"id":i,"name":format!("Catalog {i}")}))
+            .collect(),
+    ))
+    .unwrap();
+    for page in [Page::Library, Page::Discover] {
+        app.page = page;
+        app.results = Some(hits.clone());
+        let mut sim = render(&app);
+        assert!(sim.find("Show more").is_err());
+        let frame = || {
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            ))
+        };
+        sim.point_at(iced::Point::new(340., 400.));
+        sim.simulate([
+            frame(),
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Pixels { x: 0., y: -25000. },
+            }),
+            frame(),
+            frame(),
+        ]);
+        let limits = sim
+            .into_messages()
+            .filter_map(|m| {
+                if let Msg::MorePosters(n) = m {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(limits, [30], "{page:?}");
+        for _ in 0..2 {
+            let _ = app.update(Msg::MorePosters(limits[0]));
+        }
+        assert_eq!(
+            if page == Page::Library {
+                app.poster_limit
+            } else {
+                app.browse.limit
+            },
+            60
+        );
+    }
+}
+
+#[test]
+fn discovery_pages_deduplicate_retry_and_end() {
+    let (_dir, mut app) = fixture();
+    app.page = Page::Discover;
+    app.library.hide_art = true;
+    app.services.client_id = "public".into();
+    let _ = app.start_trending();
+    let token = app.request;
+    let hits: Vec<Hit> =
+        serde_json::from_value(serde_json::json!([{"id":5,"name":"Rain"},{"id":6,"name":"Sky"}]))
+            .unwrap();
+    let _ = app.update(Msg::FeedPage(token, 1, Ok((hits.clone(), true))));
+    assert_eq!(app.browse.next, Some(2));
+    let _ = app.update(Msg::MorePosters(30));
+    let _ = app.update(Msg::FeedPage(token, 2, Err("offline".into())));
+    assert_eq!(app.results.as_ref().unwrap().len(), 2);
+    let _ = app.update(Msg::RetryFeed);
+    let _ = app.update(Msg::FeedPage(token, 2, Ok((hits, true))));
+    assert_eq!(app.results.as_ref().unwrap().len(), 2);
+    assert!(app.browse.next.is_none() && !app.browse.loading);
+}
+
+#[tokio::test]
+#[ignore = "Public TVmaze schedule and two genre pages. Temporary profile only."]
+async fn live_discover_scroll_with_genre() {
+    use iced::futures::StreamExt;
+    use iced_test::runtime::{Action, task::into_stream};
+    async fn run(app: &mut App, first: Msg) {
+        let mut tasks = vec![app.update(first)];
+        while let Some(task) = tasks.pop() {
+            if let Some(mut stream) = into_stream(task) {
+                while let Some(action) = stream.next().await {
+                    if let Action::Output(m) = action {
+                        tasks.push(app.update(m))
+                    }
+                }
+            }
+        }
+        assert!(
+            app.error.is_none() && app.browse.page_error.is_none(),
+            "{:?} {:?}",
+            app.error,
+            app.browse.page_error
+        );
+    }
+    let (_dir, mut app) = fixture();
+    app.library.hide_art = true;
+    app.today = Local::now().date_naive();
+    run(&mut app, Msg::Go(Page::Discover)).await;
+    assert!(!app.results.as_ref().unwrap().is_empty());
+    run(&mut app, Msg::Genre(Some("Drama".into()))).await;
+    let initial = app.results.as_ref().unwrap().len();
+    assert!(initial > 0);
+    while app.browse.next == Some(2) {
+        let limit = app.browse.limit;
+        run(&mut app, Msg::MorePosters(limit)).await;
+    }
+    let rows = app.results.unwrap();
+    assert!(rows.len() > initial);
+    assert!(rows.iter().all(|h| discover::matches(&h.genres, "Drama")));
+    assert_eq!(
+        rows.iter()
+            .map(|h| h.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        rows.len()
+    );
 }

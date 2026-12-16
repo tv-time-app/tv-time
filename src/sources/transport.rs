@@ -64,7 +64,7 @@ pub(super) fn allowed(engine: Engine, url: &Url, file: bool) -> bool {
         return false;
     }
     if file && cache_hash(url).is_some() {
-        return url.query().is_none();
+        return url.query().is_none() && url.host_str() == Some("itorrents.net");
     }
     engine
         .base()
@@ -78,25 +78,31 @@ pub(super) fn link(engine: Engine, base: &Url, raw: &str, file: bool) -> Option<
     if raw.trim().is_empty() || raw.contains('\\') || raw.chars().any(char::is_control) {
         return None;
     }
-    let mut url = base.join(raw.trim()).ok()?;
-    if file && cache_hash(&url).is_some() {
-        if url.scheme() == "http" {
-            url.set_scheme("https").ok()?
+    let url = base.join(raw.trim()).ok()?;
+    if file && let Some(hash) = cache_hash(&url) {
+        // Some HTML still publishes plain HTTP or a retired .org URL.
+        // Construct the final HTTPS endpoint from the hash only. Never
+        // request the old URL or follow any of its redirects.
+        if !matches!(url.scheme(), "https" | "http")
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
         }
-        // A cache lookup needs exactly the hash. In particular never pass
-        // search titles, user tokens, or redirect parameters to this host.
-        url.set_query(None);
+        return Some(super::cache_url(hash));
     }
     allowed(engine, &url, file).then(|| url.to_string())
 }
 
-async fn request(engine: Engine, url: &Url, file: bool) -> Outcome<Response> {
+async fn request(url: &Url, file: bool) -> Outcome<Response> {
     let host = url.domain().ok_or(BAD_LINK)?;
     let addrs: Vec<SocketAddr> =
         tokio::time::timeout(Duration::from_secs(6), tokio::net::lookup_host((host, 443)))
             .await
             .map_err(|_| "Source address lookup timed out.")?
-            .map_err(|_| format!("{engine} address is unavailable."))?
+            .map_err(|_| format!("{host} is unavailable. Try another source."))?
             .collect();
     if addrs.is_empty() || addrs.iter().any(|a| !permitted_ip(a.ip())) {
         return Err(BAD_LINK.into());
@@ -127,15 +133,38 @@ async fn request(engine: Engine, url: &Url, file: bool) -> Outcome<Response> {
         )
         .send()
         .await
-        .map_err(|_| format!("Could not contact {host}."))
+        .map_err(|_| {
+            format!("Could not contact {host}. Open it in your browser or try another source.")
+        })
 }
 
 async fn read(mut res: Response, limit: usize) -> Outcome<Vec<u8>> {
-    if res.status() != reqwest::StatusCode::OK {
-        return Err(format!(
-            "Source returned HTTP {}. Try another source.",
-            res.status()
-        ));
+    match res.status().as_u16() {
+        200 => {}
+        429 => {
+            return Err(
+                "Source rate limit reached (HTTP 429). Wait before trying again or choose another source.".into(),
+            );
+        }
+        status @ (401 | 403) => {
+            return Err(format!(
+                "Source refused app access (HTTP {status}). Open the search in a browser or choose another source."
+            ));
+        }
+        300..=399 => {
+            return Err(
+                "This source redirected its request. Open the search in your browser or choose another source.".into(),
+            );
+        }
+        404 if res.url().host_str() == Some("itorrents.net") => {
+            return Err("No cached .torrent for this hash. Use the magnet instead.".into());
+        }
+        _ => {
+            return Err(format!(
+                "Source returned HTTP {}. Try another source.",
+                res.status()
+            ));
+        }
     }
     if res.content_length().is_some_and(|n| n > limit as u64) {
         return Err("Source response too large.".into());
@@ -162,7 +191,10 @@ pub(super) trait Fetch {
 pub(super) struct Public;
 impl Fetch for Public {
     async fn get(&self, engine: Engine, url: &Url, file: bool) -> Outcome<Vec<u8>> {
-        let res = request(engine, url, file).await?;
+        if engine == Engine::KATws {
+            return Err("KATws is retired. Select another source.".into());
+        }
+        let res = request(url, file).await?;
         read(res, if file { FILE_LIMIT } else { HTML_LIMIT }).await
     }
 }
@@ -186,12 +218,33 @@ fn verify(data: Vec<u8>, expected: Option<&str>) -> Outcome<Input> {
     }
     Ok(input)
 }
+pub(super) async fn cached_file(hash: &str) -> Outcome<Input> {
+    let url = Url::parse(&super::cache_url(hash)).map_err(|_| BAD_LINK)?;
+    if !cache_hash(&url).is_some_and(|h| h.eq_ignore_ascii_case(hash)) {
+        return Err(BAD_LINK.into());
+    }
+    let bytes = read(request(&url, true).await?, FILE_LIMIT).await?;
+    verify(bytes, Some(hash))
+}
+
 pub(super) async fn file(
     fetch: &impl Fetch,
     engine: Engine,
     url: &Url,
     expected: Option<&str>,
 ) -> Outcome<Input> {
+    // Normalize legacy links again in case a result predates this version.
+    let normalized;
+    let url = if cache_hash(url).is_some() {
+        if url.query().is_some() {
+            return Err(BAD_LINK.into());
+        }
+        let value = link(engine, url, url.as_str(), true).ok_or(BAD_LINK)?;
+        normalized = Url::parse(&value).map_err(|_| BAD_LINK)?;
+        &normalized
+    } else {
+        url
+    };
     if !allowed(engine, url, true) {
         return Err(BAD_LINK.into());
     }
@@ -283,6 +336,8 @@ mod tests {
                 ResponseTemplate::new(206).set_body_bytes(b"part".to_vec()),
             ),
             ("/missing", ResponseTemplate::new(404)),
+            ("/browser", ResponseTemplate::new(403)),
+            ("/limited", ResponseTemplate::new(429)),
         ] {
             Mock::given(path(route))
                 .respond_with(reply)
@@ -299,6 +354,10 @@ mod tests {
         assert_eq!(read(get("/good").await.unwrap(), 4).await.unwrap(), b"data");
         for route in ["/overflow", "/redirect", "/partial", "/missing"] {
             assert!(read(get(route).await.unwrap(), 4).await.is_err());
+        }
+        for (route, hint) in [("/browser", "browser"), ("/limited", "rate limit")] {
+            let message = read(get(route).await.unwrap(), 4).await.unwrap_err();
+            assert!(message.contains(hint), "{message}");
         }
     }
 }
