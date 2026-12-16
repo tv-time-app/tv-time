@@ -495,6 +495,17 @@ impl App {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        #[cfg(target_os = "macos")]
+        let align = matches!(&msg, Msg::Resize(_))
+            || matches!(&msg,Msg::Desktop(e) if matches!(**e, desktop::Event::Restore(..)|desktop::Event::Zoom(_)));
+        let task = self.handle_message(msg);
+        #[cfg(target_os = "macos")]
+        if align {
+            return Task::batch([task, desktop::align_lights(self.desktop_scale())]);
+        }
+        task
+    }
+    fn handle_message(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::TitlePress(pressed) => self.title_pressed = pressed,
             Msg::DragWindow if std::mem::take(&mut self.title_pressed) => {

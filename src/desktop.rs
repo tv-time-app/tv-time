@@ -505,6 +505,60 @@ impl App {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn align_lights(scale: f32) -> Task<Msg> {
+    use objc2_app_kit::{NSView, NSWindowButton as Button, NSWindowStyleMask};
+    use raw_window_handle::RawWindowHandle;
+    window::oldest().then(move |id| {
+        let Some(id) = id else { return Task::none() };
+        window::run(id, move |handle| {
+            let Ok(raw) = handle.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::AppKit(native) = raw.as_raw() else {
+                return;
+            };
+            // Iced runs this callback on AppKit's main thread with the view alive.
+            let view = unsafe { native.ns_view.cast::<NSView>().as_ref() };
+            let Some(win) = view.window() else { return };
+            if win.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                return;
+            }
+            let Some(close) = win.standardWindowButton(Button::CloseButton) else {
+                return;
+            };
+            // Keep native buttons, hit testing and fullscreen behavior. Expand
+            // the titlebar container from its top edge so the controls fit.
+            let Some(bar) = (unsafe { close.superview() }) else {
+                return;
+            };
+            let Some(group) = (unsafe { bar.superview() }) else {
+                return;
+            };
+            let mut frame = group.frame();
+            let height = 48. * f64::from(scale);
+            if !(20.0..=80.0).contains(&frame.size.height) {
+                return;
+            }
+            frame.origin.y += frame.size.height - height;
+            frame.size.height = height;
+            group.setFrame(frame);
+            for kind in [
+                Button::CloseButton,
+                Button::MiniaturizeButton,
+                Button::ZoomButton,
+            ] {
+                if let Some(button) = win.standardWindowButton(kind) {
+                    let mut rect = button.frame();
+                    rect.origin.y = (bar.frame().size.height - rect.size.height) * 0.5;
+                    button.setFrameOrigin(rect.origin);
+                }
+            }
+        })
+        .map(|_| Msg::Redraw)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

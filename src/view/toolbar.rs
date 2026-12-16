@@ -18,9 +18,10 @@ impl App {
     ) -> Ui<'a> {
         let p = self.colors();
         let enabled = event.is_some();
+        let size = if id == "settings" { 20 } else { 17 };
         let glyph = icon(path)
-            .width(17)
-            .height(17)
+            .width(size)
+            .height(size)
             .style(move |_, _| svg::Style {
                 color: Some(if active {
                     p.paper
@@ -394,17 +395,8 @@ impl App {
         } else {
             self.top_actions()
         };
-        // Native traffic lights are centered at y=16 and end at x=69 points.
-        let gear=self.top_icon("settings",lang.label("Settings"),"M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
-        let offset = if cfg!(target_os = "macos") {
-            (48. - 32. / self.desktop_scale()).clamp(0., 16.)
-        } else {
-            0.
-        };
-        let gear = container(gear)
-            .height(48)
-            .align_y(Center)
-            .padding(iced::Padding::default().bottom(offset));
+        let gear=self.top_icon("settings",lang.label("Settings"),
+        "M9.5 2H14.5L15 5L17 6L20 5L22 9L19.5 11V13L22 15L20 19L17 18L15 19L14.5 22H9.5L9 19L7 18L4 19L2 15L4.5 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
         let context = if self.page == Page::Discover {
             Ui::from(
                 text(if self.charts.visible {
