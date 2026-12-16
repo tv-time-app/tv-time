@@ -244,7 +244,29 @@ fn row(engine: Engine, url: &Url, layout: &Layout, el: ElementRef<'_>) -> Option
     if magnet.is_empty() && torrent.is_empty() && detail.is_empty() {
         return None;
     }
+    let peer_cell = match engine {
+        Engine::ThePirateBay => "td:nth-child(4)",
+        Engine::Knaben => "td:nth-child(6)",
+        Engine::Nyaa => "td:nth-child(7)",
+        Engine::LimeTorrents | Engine::KATws => "td:nth-child(5)",
+        Engine::X1337 => "td.coll-3",
+        Engine::TheRarbg => "td.le",
+        Engine::ETag => "td.ly, td.ln",
+        Engine::Uindex => ".sr-col-leechers",
+        Engine::TorrentDownloads => "span:nth-of-type(2)",
+        _ => "",
+    };
+    let leeches = if engine == Engine::FileMood {
+        field(el, layout.seeds)
+            .split_once('/')
+            .and_then(|(_, n)| n.trim().replace(',', "").parse().ok())
+    } else if peer_cell.is_empty() {
+        None
+    } else {
+        field(el, peer_cell).replace(',', "").trim().parse().ok()
+    };
     Some(Candidate {
+        leeches,
         origin: Some(engine),
         title,
         seeds: seeds(&field(el, layout.seeds)),

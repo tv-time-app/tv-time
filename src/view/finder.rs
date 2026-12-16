@@ -1,4 +1,5 @@
 use super::*;
+use crate::integrations::OrderBy;
 use crate::integrations::{Finder, Scope, Selection};
 use crate::sources::Engine;
 use iced::widget::column;
@@ -32,10 +33,15 @@ impl App {
             return ghost(lang.label("Close"), dismiss).into();
         };
         let header = row![
-            text(single_line(name, 462., 20., SEMIBOLD))
-                .font(SEMIBOLD)
-                .size(20)
-                .width(Fill),
+            text(single_line(
+                &format!("Torrent search  ·  {name}"),
+                500.,
+                20.,
+                SEMIBOLD
+            ))
+            .font(SEMIBOLD)
+            .size(20)
+            .width(Fill),
             ghost("More options", msg(Service::AdvancedFinder)).padding([6, 10]),
             self.inspector_icon(
                 "finder-close",
@@ -46,7 +52,7 @@ impl App {
         ]
         .align_y(Center)
         .spacing(8);
-        let mut options = if let Some(show) = series {
+        let options = if let Some(show) = series {
             let id = show.id;
             let season = match finder.scope {
                 Scope::Season(n) => Some(n),
@@ -100,22 +106,35 @@ impl App {
         } else {
             row![]
         };
-        let engines = std::iter::once(Provider(None))
-            .chain(
-                Engine::ALL
-                    .into_iter()
-                    .filter(|e| *e != Engine::KATws)
-                    .map(|e| Provider(Some(e))),
-            )
-            .collect::<Vec<_>>();
-        options = options.push(space().width(Fill)).push(
-            pick_list(engines, Some(Provider(finder.engine)), |e| {
-                msg(Service::FindWith(e.0))
-            })
-            .padding([8, 12])
-            .text_size(13)
-            .style(|t, _| menu_style(t)),
-        );
+        let chip = |label: &str, selected: bool, event: Option<Service>| {
+            button(text(label.to_owned()).size(12).font(SEMIBOLD))
+                .padding([6, 9])
+                .on_press_maybe(event.map(msg))
+                .style(move |t, state| paint(t, if selected { FIRE } else { CLEAR }, state))
+        };
+        let mut sources = row![].spacing(3);
+        for engine in std::iter::once(None).chain(Engine::ALL.into_iter().map(Some)) {
+            let retired = engine == Some(Engine::KATws);
+            let label = if retired {
+                "KATws · retired".into()
+            } else {
+                Provider(engine).to_string()
+            };
+            sources = sources.push(chip(
+                &label,
+                finder.engine == engine,
+                (!retired).then_some(Service::FindWith(engine)),
+            ));
+        }
+        let mut quality = row![].spacing(2);
+        for tag in ["All", "HDTV", "WEB", "720p", "1080p", "2160p", "x265"] {
+            quality = quality.push(chip(
+                tag,
+                tag == finder.quality,
+                Some(Service::Quality(tag)),
+            ));
+        }
+
         let can_search =
             s.can_search() && !s.searching && !s.job_pending && !s.term.trim().is_empty();
         let search = row![
@@ -131,7 +150,8 @@ impl App {
                 "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
                 false,
                 can_search.then(|| msg(Service::Search))
-            )
+            ),
+            quality
         ]
         .align_y(Center)
         .spacing(10);
@@ -150,7 +170,25 @@ impl App {
         } else if s.results.is_empty() && s.search_note.is_empty() {
             body = body.push(note("Press Return to search this source."));
         }
-        for (index, hit) in s.results.iter().enumerate() {
+        let mut hits = s.results.iter().enumerate().collect::<Vec<_>>();
+        hits.sort_by(|(_, a), (_, b)| {
+            let order = match finder.order {
+                OrderBy::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                OrderBy::Size => a.bytes.cmp(&b.bytes),
+                OrderBy::Seeds => a.seeds.cmp(&b.seeds),
+                OrderBy::Leeches => match (a.leeches, b.leeches) {
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (a, b) => a.cmp(&b),
+                },
+            };
+            if finder.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        for (index, hit) in hits {
             let size = match hit.bytes {
                 0 => "Unknown size".to_string(),
                 b if b >= 1_000_000_000 => format!("{:.2} GB", b as f64 / 1e9),
@@ -170,15 +208,17 @@ impl App {
                         .size(14)
                         .font(SEMIBOLD)
                         .wrapping(text::Wrapping::WordOrGlyph),
-                    note(format!(
-                        "{} seeders   ·   {size}   ·   {}",
-                        hit.seeds,
-                        hit.origin.unwrap_or(Engine::Torznab)
-                    ))
-                    .size(12)
+                    note(hit.origin.unwrap_or(Engine::Torznab).to_string()).size(11)
                 ]
                 .width(Fill)
-                .spacing(4)
+                .spacing(2),
+                meta(size).width(100).align_x(iced::Alignment::End),
+                meta(hit.seeds.to_string())
+                    .width(65)
+                    .align_x(iced::Alignment::End),
+                meta(hit.leeches.map_or_else(|| "–".into(), |n| n.to_string()))
+                    .width(65)
+                    .align_x(iced::Alignment::End)
             ]
             .spacing(10)
             .align_y(Center);
@@ -205,7 +245,7 @@ impl App {
                     }),
             );
         }
-        let mut sheet = column![header, options, search].spacing(12);
+        let mut sheet = column![header, search, options, sources.wrap()].spacing(8);
         if !s.search_note.is_empty() {
             let mut status = row![note(&s.search_note).size(13).width(Fill)].align_y(Center);
             if s.browser_search().is_some() {
@@ -215,6 +255,29 @@ impl App {
                 ));
             }
             sheet = sheet.push(status);
+        }
+        if !s.results.is_empty() {
+            let sort = |label: &str, key: OrderBy| {
+                let suffix = if key != finder.order {
+                    ""
+                } else if finder.descending {
+                    " ↓"
+                } else {
+                    " ↑"
+                };
+                ghost(&format!("{label}{suffix}"), msg(Service::SortHits(key))).padding([3, 2])
+            };
+            sheet = sheet.push(
+                row![
+                    sort("Name", OrderBy::Name),
+                    space().width(Fill),
+                    sort("Size", OrderBy::Size).width(100),
+                    sort("Seed", OrderBy::Seeds).width(65),
+                    sort("Leech", OrderBy::Leeches).width(65)
+                ]
+                .spacing(10)
+                .padding([0, 16]),
+            );
         }
         sheet = sheet.push(
             scroll_area(body.padding(iced::Padding::default().right(10)))
@@ -274,8 +337,8 @@ impl App {
         }
         container(sheet)
             .padding(22)
-            .width((self.window.width - 48.).min(724.))
-            .height((self.window.height - 70.).min(580.))
+            .width((self.window.width - 48.).min(990.))
+            .height((self.window.height - 70.).min(650.))
             .style(move |_| {
                 bg(p.sheet)
                     .border(iced::border::rounded(22).width(1).color(p.line))

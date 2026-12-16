@@ -1,5 +1,5 @@
 mod finder;
-pub use finder::{Finder, Scope};
+pub use finder::{Finder, OrderBy, Scope};
 #[cfg(test)]
 mod live;
 
@@ -68,6 +68,8 @@ pub enum Selection {
 #[derive(Clone)]
 pub enum Event {
     Find(u64, Scope),
+    Quality(&'static str),
+    SortHits(OrderBy),
     FindWith(Option<sources::Engine>),
     ChooseListing(u64, usize),
     CloseFinder,
@@ -274,7 +276,7 @@ impl Services {
         }
         // Rebuild from a known provider and the current user's search. Never
         // open URLs embedded in a response, an error or a Torznab config.
-        self.active_engine().browser_url(&self.term).ok()
+        self.active_engine().browser_url(&self.search_term()).ok()
     }
 
     fn save_magnet(&mut self, magnet: String) -> Task<Msg> {
@@ -623,6 +625,23 @@ impl App {
                     operation::focus("finder-input"),
                 ]));
             }
+            Quality(tag) if s.finder.is_some() => {
+                s.reset_search();
+                if let Some(f) = &mut s.finder {
+                    f.quality = tag;
+                }
+                return Ok(self.run_finder_search());
+            }
+            SortHits(order) => {
+                if let Some(f) = &mut s.finder {
+                    f.descending = if order == f.order {
+                        !f.descending
+                    } else {
+                        order != OrderBy::Name
+                    };
+                    f.order = order;
+                }
+            }
             FindWith(engine) if s.finder.is_some() => {
                 s.reset_search();
                 if let Some(f) = &mut s.finder {
@@ -649,6 +668,7 @@ impl App {
                     self.update(Msg::Go(Page::Transfers))
                 };
                 self.services.show_source = true;
+                self.services.filters = true;
                 self.services.term = query;
                 return Ok(task);
             }
@@ -792,7 +812,7 @@ impl App {
                         .query(&self.library, target.0, target.1)
                         .ok_or("Episode number unavailable.")?
                 } else {
-                    s.term.clone()
+                    s.search_term()
                 };
                 if auto.is_none() {
                     s.reset_search();

@@ -40,6 +40,7 @@ pub struct Candidate {
     pub torrent: String,
     pub title: String,
     pub seeds: u64,
+    pub leeches: Option<u64>,
     pub bytes: u64,
     pub magnet: String,
 }
@@ -405,6 +406,7 @@ fn parse(body: &str) -> Outcome<Vec<Candidate>> {
                 match name.as_ref() {
                     b"attr" => match attr(b"name").as_str() {
                         "magneturl" => current.magnet = attr(b"value"),
+                        "leechers" => current.leeches = attr(b"value").parse().ok(),
                         "seeders" => current.seeds = attr(b"value").parse().unwrap_or(0),
                         "size" => current.bytes = attr(b"value").parse().unwrap_or(0),
                         _ => {}

@@ -836,6 +836,13 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
     let _ = app.service(Event::Matches(epoch, None, Ok(results)));
     click_icon(&mut app, "listing-1");
     assert_eq!(app.services.finder.as_ref().unwrap().selected, Some(1));
+    click(&mut app, "Size");
+    assert_eq!(
+        app.services.finder.as_ref().unwrap().order,
+        integrations::OrderBy::Size
+    );
+    assert_eq!(app.services.finder.as_ref().unwrap().selected, Some(1));
+    click(&mut app, "Seed");
     snapshot(&app, "finder");
     app.window = Size::new(820., 590.);
     app.display.appearance = Appearance::Dark;
@@ -843,6 +850,9 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
     let mut sim = render(&app);
     sim.click("Save .torrent").unwrap();
     assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(n,1,integrations::Selection::Save) if n==epoch))));
+    click(&mut app, "1080p");
+    assert!(app.services.search_term().ends_with("1080p"));
+    assert!(app.services.results.is_empty());
     click_icon(&mut app, "finder-close");
     assert_eq!(app.page, Page::Schedule);
     assert_eq!(app.selection, Some(0));

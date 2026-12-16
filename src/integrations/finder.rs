@@ -11,7 +11,18 @@ pub enum Scope {
     Episode(u64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OrderBy {
+    Name,
+    Size,
+    #[default]
+    Seeds,
+    Leeches,
+}
 pub struct Finder {
+    pub quality: &'static str,
+    pub order: OrderBy,
+    pub descending: bool,
     pub show: Option<u64>,
     pub title: Option<String>,
     pub scope: Scope,
@@ -28,6 +39,9 @@ impl Services {
         self.target = None;
         let previous_term = std::mem::replace(&mut self.term, title.clone());
         self.finder = Some(Finder {
+            quality: "All",
+            order: OrderBy::Seeds,
+            descending: true,
             show: None,
             title: Some(title),
             scope: Scope::Show,
@@ -36,6 +50,15 @@ impl Services {
             adding: None,
             previous_term,
         });
+    }
+    pub fn search_term(&self) -> String {
+        let q = self.term.trim();
+        match self.finder.as_ref().map(|f| f.quality) {
+            Some(tag) if tag != "All" && !indexer::words(q).contains(&tag.to_lowercase()) => {
+                format!("{q} {tag}")
+            }
+            _ => q.into(),
+        }
     }
     pub fn active_engine(&self) -> Engine {
         self.finder
@@ -87,6 +110,7 @@ impl Services {
             }
             _ => return Err("Season not found.".into()),
         };
+        let quality = self.finder.as_ref().map_or("All", |f| f.quality);
         let engine = self.finder.as_ref().and_then(|f| f.engine);
         if self.finder.is_some() {
             self.close_finder();
@@ -96,6 +120,9 @@ impl Services {
         let previous_term = std::mem::replace(&mut self.term, term);
         self.target = target;
         self.finder = Some(Finder {
+            quality,
+            order: OrderBy::Seeds,
+            descending: true,
             show: Some(show),
             title: None,
             scope,

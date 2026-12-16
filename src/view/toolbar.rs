@@ -162,7 +162,7 @@ impl App {
         }
         container(field)
             .padding(iced::Padding::default().left(10).right(6).top(1).bottom(1))
-            .max_width(268)
+            .max_width(200)
             .width(Fill)
             .style(|t| {
                 let p = Colors::of(t);
@@ -371,7 +371,7 @@ impl App {
         .spacing(if compact { 0 } else { 4 });
         // Leave clear space for the native traffic lights at every UI zoom.
         let inset = if cfg!(target_os = "macos") {
-            82. / self.desktop_scale()
+            (69. / self.desktop_scale() - 12.).max(0.)
         } else {
             16.
         };
@@ -383,23 +383,47 @@ impl App {
                     .align_y(Center),
             )
             .max_width(if self.page == Page::Schedule {
-                328
+                200
+            } else if self.page == Page::Library || self.services.client_id.trim().is_empty() {
+                276
             } else {
-                420
+                312
             })
             .width(Fill)
             .into()
         } else {
             self.top_actions()
         };
+        // Native traffic lights are centered at y=16 and end at x=69 points.
+        let gear=self.top_icon("settings",lang.label("Settings"),"M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
+        let offset = if cfg!(target_os = "macos") {
+            (48. - 32. / self.desktop_scale()).clamp(0., 16.)
+        } else {
+            0.
+        };
+        let gear = container(gear)
+            .height(48)
+            .align_y(Center)
+            .padding(iced::Padding::default().bottom(offset));
+        let context = if self.page == Page::Discover {
+            Ui::from(
+                text(if self.charts.visible {
+                    "Movies"
+                } else {
+                    "Shows"
+                })
+                .font(SEMIBOLD)
+                .size(15),
+            )
+        } else if search_right {
+            Ui::from(space())
+        } else {
+            self.top_search()
+        };
         let bar = row![
-            container(row![self.top_icon("settings",lang.label("Settings"),"M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12",self.settings.is_some(),Some(Msg::Setting(Section::Home))), if self.page==Page::Discover {Ui::from(text(if self.charts.visible {"Movies"}else{"Shows"}).font(SEMIBOLD).size(15))} else if search_right {
-                Ui::from(space())
-            } else {
-                self.top_search()
-            }].spacing(8).align_y(Center))
-            .width(Fill)
-            .padding(iced::Padding::default().left(inset).right(10)),
+            container(row![gear, context].spacing(8).align_y(Center))
+                .width(Fill)
+                .padding(iced::Padding::default().left(inset).right(10)),
             container(tabs).id("tabs"),
             container(right).align_right(Fill)
         ]
