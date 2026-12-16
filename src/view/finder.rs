@@ -187,7 +187,7 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                 order
             }
         });
-        let action_width = if s.connected { 72. } else { 36. };
+        let action_width = if s.connected { 108. } else { 72. };
         for (index, hit) in hits {
             let size = match hit.bytes {
                 0 => "Unknown size".to_string(),
@@ -225,9 +225,13 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
             let listing = button(container(line).id(format!("listing-{index}")))
                 .width(Fill)
                 .padding(11)
-                .on_press_maybe(
-                    (!s.searching).then(|| msg(Service::ChooseListing(s.search_epoch, index))),
-                )
+                .on_press_maybe((!s.searching && !s.job_pending).then(|| {
+                    msg(Service::ListingAction(
+                        s.search_epoch,
+                        index,
+                        Selection::OpenDefault,
+                    ))
+                }))
                 .style(move |_, state| {
                     button::Style {
                         text_color: p.ink,
@@ -243,18 +247,32 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                     }))
                 });
             let mut entry = row![listing].align_y(Center).spacing(4);
-            if active && s.share_hash.is_none() {
+            if s.share_hash.is_none() {
                 let pick = |kind| {
                     (!s.searching && !s.job_pending)
-                        .then(|| msg(Service::SelectResult(s.search_epoch, index, kind)))
+                        .then(|| msg(Service::ListingAction(s.search_epoch, index, kind)))
                 };
-                entry = entry.push(self.top_icon(
-                    "finder-save",
-                    "Save .torrent",
-                    "M12 3V15M7 10L12 15L17 10M4 15V21H20V15",
-                    false,
-                    pick(Selection::Save),
-                ));
+                entry = entry
+                    .push(
+                        container(self.top_icon(
+                            "magnet-action",
+                            "Open magnet",
+                            "M4 4V14A8 8 0 0 0 20 14V4H15V14A3 3 0 0 1 9 14V4ZM4 9H9M15 9H20",
+                            false,
+                            pick(Selection::OpenMagnet),
+                        ))
+                        .id(format!("finder-magnet-{index}")),
+                    )
+                    .push(
+                        container(self.top_icon(
+                            "save-action",
+                            "Save .torrent",
+                            DL,
+                            false,
+                            pick(Selection::Save),
+                        ))
+                        .id(format!("finder-save-{index}")),
+                    );
                 if s.connected {
                     entry = entry.push(self.top_icon(
                         "finder-add",

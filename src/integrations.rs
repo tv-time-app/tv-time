@@ -60,6 +60,8 @@ pub struct Services {
 
 #[derive(Clone)]
 pub enum Selection {
+    OpenDefault,
+    OpenMagnet,
     Save,
     Add,
     Automatic((u64, u64), String),
@@ -72,6 +74,7 @@ pub enum Event {
     SortHits(OrderBy),
     FindWith(Option<sources::Engine>),
     ChooseListing(u64, usize),
+    ListingAction(u64, usize, Selection),
     CloseFinder,
     AdvancedFinder,
     ClientId(String),
@@ -140,6 +143,28 @@ pub fn msg(e: Event) -> Msg {
 impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Integration event")
+    }
+}
+
+fn handoff(input: Input, magnet_only: bool) -> Outcome<std::ffi::OsString> {
+    use std::io::Write;
+    let hash = input.hash()?;
+    match input {
+        Input::Magnet(uri) => Ok(uri.trim().into()),
+        Input::File(_) if magnet_only => Ok(format!("magnet:?xt=urn:btih:{hash}").into()),
+        Input::File(bytes) => {
+            let mut tmp = tempfile::Builder::new()
+                .prefix("tv-time-")
+                .suffix(".torrent")
+                .tempfile()
+                .map_err(|_| "Could not prepare the torrent file.")?;
+            tmp.write_all(&bytes)
+                .map_err(|_| "Could not write the torrent file.")?;
+            let (_, path) = tmp
+                .keep()
+                .map_err(|_| "Could not hand off the torrent file.")?;
+            Ok(path.into_os_string())
+        }
     }
 }
 
@@ -405,6 +430,7 @@ impl App {
                 let d = result?;
                 s.code = Some(d.user_code.clone());
                 s.verification = d.verification_url.clone();
+                let _ = open::that_detached(&s.verification);
                 let api = s.api()?;
                 s.busy = Some("Waiting for authorization…");
                 return Ok(Task::perform(async move { api.poll(d).await }, move |r| {
@@ -648,6 +674,17 @@ impl App {
                     f.engine = engine;
                 }
                 return Ok(self.run_finder_search());
+            }
+            ListingAction(epoch, index, kind)
+                if s.finder.is_some()
+                    && epoch == s.search_epoch
+                    && !s.searching
+                    && !s.job_pending
+                    && index < s.results.len()
+                    && !matches!(kind, Selection::Automatic(..)) =>
+            {
+                let _ = self.service(ChooseListing(epoch, index));
+                return Ok(self.service(SelectResult(epoch, index, kind)));
             }
             ChooseListing(epoch, index)
                 if s.search_epoch == epoch && index < s.results.len() && !s.searching =>
@@ -893,8 +930,10 @@ impl App {
                     && !s.searching
                     && !s.job_pending
                     && s.finder.as_ref().is_none_or(|f| f.selected == Some(index))
-                    && (matches!(selection, Selection::Save)
-                        || s.connected && matches!(selection, Selection::Add)) =>
+                    && (matches!(
+                        selection,
+                        Selection::Save | Selection::OpenDefault | Selection::OpenMagnet
+                    ) || s.connected && matches!(selection, Selection::Add)) =>
             {
                 let hit = s.results.get(index).ok_or("Refresh your search.")?.clone();
                 if matches!(selection, Selection::Save) && hit.private_magnet_only() {
@@ -918,6 +957,13 @@ impl App {
                     }
                 };
                 match selection {
+                    Selection::OpenDefault | Selection::OpenMagnet => {
+                        let target = handoff(input, matches!(selection, Selection::OpenMagnet))?;
+                        open::that_detached(target)
+                            .map_err(|_| "Choose a default torrent client or save the file.")?;
+                        s.search_note = "Sent to your default downloader.".into();
+                        return Ok(Task::none());
+                    }
                     Selection::Save => {
                         s.searching = true;
                         s.search_note = "Choose a destination…".into();

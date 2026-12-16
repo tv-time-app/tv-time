@@ -29,6 +29,8 @@ struct Preferences {
     episodes: bool,
     transfers: bool,
     minimize: bool,
+    auto_install: bool,
+    disable_checks: bool,
     #[cfg(target_os = "macos")]
     menu_bar: bool,
 }
@@ -81,7 +83,9 @@ pub struct Desktop {
     alert_status: String,
     checking: bool,
     update_status: String,
-    available: bool,
+    available: Option<String>,
+    installed: bool,
+    last_check: Option<std::time::Instant>,
 }
 
 impl Desktop {
@@ -102,7 +106,9 @@ impl Desktop {
             alert_status: String::new(),
             checking: false,
             update_status: String::new(),
-            available: false,
+            available: None,
+            installed: false,
+            last_check: None,
         }
     }
 
@@ -145,6 +151,12 @@ pub enum Event {
     Menu(menu::Action),
     Notified(bool),
     Check,
+    ScheduledCheck,
+    AutoInstall(bool),
+    AutoCheck(bool),
+    Install,
+    Installed(Result<(), String>),
+    Nazel,
     Checked(Result<Option<String>, String>),
     Releases,
 }
@@ -362,9 +374,61 @@ impl App {
                     });
                 }
             }
-            Event::Check if !desktop.checking => {
+            Event::Nazel if open::that_detached("https://nazel.vercel.app").is_err() => {
+                desktop.update_status = "Visit https://nazel.vercel.app".into();
+            }
+            Event::AutoInstall(on) => {
+                desktop.prefs.auto_install = on;
+                if on {
+                    desktop.prefs.disable_checks = false;
+                }
+                desktop.dirty = true;
+                self.save_desktop();
+                if on {
+                    return self.desktop_event(Event::Check);
+                }
+            }
+            Event::AutoCheck(on) => {
+                desktop.prefs.disable_checks = !on;
+                if !on {
+                    desktop.prefs.auto_install = false;
+                }
+                desktop.dirty = true;
+                self.save_desktop();
+                if on {
+                    return self.desktop_event(Event::Check);
+                }
+            }
+            Event::ScheduledCheck
+                if !desktop.prefs.disable_checks
+                    && desktop
+                        .last_check
+                        .is_none_or(|at| at.elapsed().as_secs() >= 86400) =>
+            {
+                return self.desktop_event(Event::Check);
+            }
+            Event::Install if !desktop.checking && !desktop.installed => {
+                if let Some(tag) = desktop.available.clone() {
+                    desktop.checking = true;
+                    desktop.update_status = "Downloading and verifying update…".into();
+                    return Task::perform(updates::install(tag), |r| msg(Event::Installed(r)));
+                }
+            }
+            Event::Installed(result) => {
+                desktop.checking = false;
+                desktop.update_status = match result {
+                    Ok(()) => {
+                        desktop.available = None;
+                        desktop.installed = true;
+                        "Update installed. Quit and reopen TV Time.".into()
+                    }
+                    Err(e) => e,
+                };
+            }
+            Event::Check if !desktop.checking && !desktop.installed => {
+                desktop.last_check = Some(std::time::Instant::now());
                 desktop.checking = true;
-                desktop.available = false;
+                desktop.available = None;
                 desktop.update_status.clear();
                 return Task::perform(updates::check(updates::ENDPOINT), |r| {
                     msg(Event::Checked(r))
@@ -372,7 +436,10 @@ impl App {
             }
             Event::Checked(result) => {
                 desktop.checking = false;
-                desktop.available = matches!(result, Ok(Some(_)));
+                desktop.available = result.as_ref().ok().cloned().flatten();
+                if desktop.available.is_some() && desktop.prefs.auto_install {
+                    return self.desktop_event(Event::Install);
+                }
                 desktop.update_status = match result {
                     Ok(Some(version)) => format!("TV Time {version} is available."),
                     Ok(None) => "You have the latest stable version.".into(),
@@ -380,7 +447,8 @@ impl App {
                 };
             }
             Event::Releases
-                if desktop.available && open::that_detached(updates::RELEASES).is_err() =>
+                if desktop.available.is_some()
+                    && open::that_detached(updates::RELEASES).is_err() =>
             {
                 desktop.update_status = format!("Visit {}", updates::RELEASES);
             }
@@ -389,6 +457,56 @@ impl App {
         Task::none()
     }
 
+    pub fn about_settings(&self) -> Element<'_, Msg> {
+        let d = &self.desktop;
+        let p = self.colors();
+        let control = |label: String, event| {
+            button(text(label).size(14))
+                .on_press(msg(event))
+                .padding([7, 12])
+        };
+        let mut panel = column![
+            text("TV Time").size(22),
+            text("Open-source desktop calendar · MIT")
+                .size(13)
+                .color(p.muted),
+            toggler(!d.prefs.disable_checks)
+                .label("Check for updates daily")
+                .on_toggle(|v| msg(Event::AutoCheck(v))),
+            toggler(d.prefs.auto_install)
+                .label("Install signed updates automatically")
+                .on_toggle(|v| msg(Event::AutoInstall(v)))
+        ]
+        .spacing(12)
+        .width(Fill);
+        panel = panel.push(
+            row![
+                text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .size(13)
+                    .color(p.muted),
+                space().width(Fill),
+                control(
+                    if d.checking {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    }
+                    .into(),
+                    Event::Check
+                )
+            ]
+            .align_y(Center),
+        );
+        if !d.update_status.is_empty() {
+            panel = panel.push(text(&d.update_status).size(13).color(p.muted));
+        }
+        if d.available.is_some() && !d.checking {
+            panel = panel.push(control("Install update".into(), Event::Install));
+            panel = panel.push(control("View releases".into(), Event::Releases));
+        }
+
+        panel.push(text("Nazel for Mac").size(17)).push(text("Set Nazel as your default app for magnet links and .torrent files to open results in Nazel.").size(14).color(p.muted)).push(control("Get Nazel".into(),Event::Nazel)).into()
+    }
     pub fn desktop_settings(&self) -> Element<'_, Msg> {
         let d = &self.desktop;
         let p = self.colors();
@@ -473,30 +591,6 @@ impl App {
                     .size(13)
                     .color(p.muted),
             );
-        }
-        panel = panel.push(
-            row![
-                text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .size(13)
-                    .color(p.muted),
-                space().width(Fill),
-                control(
-                    if d.checking {
-                        "Checking…"
-                    } else {
-                        "Check for updates"
-                    }
-                    .into(),
-                    Event::Check
-                )
-            ]
-            .align_y(Center),
-        );
-        if !d.update_status.is_empty() {
-            panel = panel.push(text(&d.update_status).size(13).color(p.muted));
-        }
-        if d.available {
-            panel = panel.push(control("View releases".into(), Event::Releases));
         }
         if d.prefs.minimize {
             panel = panel.push(control("Quit TV Time".into(), Event::Quit));

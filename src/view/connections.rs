@@ -176,33 +176,33 @@ impl App {
                 trakt = trakt.push(note(format!("Last upload   {time}")));
             }
         } else {
-            trakt = trakt
-                .push(heading("Trakt"))
-                .push(note(
-                    "Sign in with a public client ID or use your saved session.",
-                ))
-                .push(
+            trakt = trakt.push(heading("Trakt")).push(note(
+                "Sign in with your Trakt account to review watches and collection changes.",
+            ));
+            if s.client_id.trim() != include_str!("../../assets/trakt-client-id.txt").trim() {
+                trakt = trakt.push(
                     field("Public client ID", &s.client_id)
                         .on_input_maybe(idle.then_some(|v| msg(E::ClientId(v))))
                         .on_submit_maybe((idle && !s.client_id.is_empty()).then(|| msg(E::Device))),
-                )
-                .push(
-                    row![
-                        control(
-                            "Connect Trakt",
-                            E::Device,
-                            idle && !s.client_id.is_empty(),
-                            !s.client_id.is_empty()
-                        ),
-                        control(
-                            "Use saved session",
-                            E::RecoverLogin,
-                            idle,
-                            s.client_id.is_empty()
-                        )
-                    ]
-                    .spacing(10),
                 );
+            }
+            trakt = trakt.push(
+                row![
+                    control(
+                        "Connect Trakt",
+                        E::Device,
+                        idle && !s.client_id.is_empty(),
+                        !s.client_id.is_empty()
+                    ),
+                    control(
+                        "Use saved session",
+                        E::RecoverLogin,
+                        idle,
+                        s.client_id.is_empty()
+                    )
+                ]
+                .spacing(10),
+            );
         }
 
         let files = column![

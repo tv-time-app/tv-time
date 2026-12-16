@@ -97,7 +97,12 @@ impl Api {
         {
             return Err("Invalid Trakt sign-in site.".into());
         }
-        if device.interval > 600 || device.expires_in > 86400 || device.user_code.is_empty() {
+        if device.interval > 600
+            || device.expires_in > 86400
+            || device.expires_in <= device.interval
+            || device.user_code.trim().is_empty()
+            || device.device_code.trim().is_empty()
+        {
             return Err("Invalid Trakt device response.".into());
         }
         Ok(device)
@@ -123,9 +128,10 @@ impl Api {
                             .map_err(|_| "Invalid token response.")?,
                     );
                 }
-                400 => continue,
+                400 | 428 => continue,
+                410 => return Err("Your Trakt code expired. Request another code.".into()),
                 429 => wait += 5,
-                418 => return Err("Trakt sign-in was declined.".into()),
+                403 | 418 => return Err("Trakt sign-in was declined.".into()),
                 _ => return Err("Authorization stopped. Start a new Trakt sign-in.".into()),
             }
         }

@@ -834,7 +834,16 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
         })
         .collect();
     let _ = app.service(Event::Matches(epoch, None, Ok(results)));
-    click_icon(&mut app, "listing-1");
+    for (id, expected) in [
+        ("listing-1", "open"),
+        ("finder-magnet-1", "magnet"),
+        ("finder-save-1", "save"),
+    ] {
+        let mut sim = render(&app);
+        sim.click(Id::new(id)).unwrap();
+        assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e, Event::ListingAction(n,1,ref action) if n==epoch && match action {integrations::Selection::OpenDefault=>expected=="open",integrations::Selection::OpenMagnet=>expected=="magnet",integrations::Selection::Save=>expected=="save",_=>false}))));
+    }
+    let _ = app.service(Event::ChooseListing(epoch, 1));
     assert_eq!(app.services.finder.as_ref().unwrap().selected, Some(1));
     click(&mut app, "Size");
     assert_eq!(
@@ -848,8 +857,8 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
     app.display.appearance = Appearance::Dark;
     snapshot(&app, "finder-compact");
     let mut sim = render(&app);
-    sim.click(Id::new("finder-save")).unwrap();
-    assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::SelectResult(n,1,integrations::Selection::Save) if n==epoch))));
+    sim.click(Id::new("finder-save-1")).unwrap();
+    assert!(sim.into_messages().any(|m|matches!(m,Msg::Service(e) if matches!(*e,Event::ListingAction(n,1,integrations::Selection::Save) if n==epoch))));
     let _ = app.update(Msg::Service(Box::new(Event::Quality("1080p"))));
     assert!(app.services.search_term().ends_with("1080p"));
     assert!(app.services.results.is_empty());

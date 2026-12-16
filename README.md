@@ -14,7 +14,7 @@ Install Rust through rustup. Run `cargo run --locked` from the app directory. Th
 
 ## Trakt and backups
 
-Open **Settings → Sync & backups**. Use a saved session or enter your own [Trakt public client ID](https://developer.trakt.tv/docs/create-an-app) and authorize in your browser. You can also set `TV_TIME_TRAKT_CLIENT_ID`. Never enter a client secret. The desktop preview stores sessions through the operating system credential store. This source distribution contains no shared Trakt credentials.
+Open **Settings → Sync & backups**. Select Connect Trakt and enter the displayed code in your browser. Each user authorizes their own account. Only the public application ID is bundled. You can also set `TV_TIME_TRAKT_CLIENT_ID`. Never enter a client secret. The desktop preview stores sessions through the operating system credential store. This source distribution contains no shared Trakt credentials.
 
 Review sync compares watched episodes and collection records. Choose local application or explicitly send missing marks to Trakt. The default merge is additive. Review removals compares against a prior checkpoint. Inspect each removal before applying it. Removing a watched episode from Trakt can clear every recorded play. Full play counts and all Trakt lists are outside this preview.
 
@@ -24,7 +24,7 @@ Automatic copies are off by default. Daily, weekly and monthly schedules write t
 
 Hover over a show to add it or open its existing card, mark aired episodes watched with confirmation, or search for torrents. A watch request adds an unsaved show first. Searching alone leaves the library unchanged. The Settings gear sits beside the window controls.
 
-Use the filter menu in Discover to switch between Shows and Movies. Hover over a movie poster to toggle watched or search all torrent sources for its title. Movie marks stay in the local profile in `movies.json`, separate from TV backups and Trakt.
+Use the filmstrip button in Discover to switch between Shows and Movies. Hover over a movie poster to toggle watched or search all torrent sources for its title. Movie marks stay in the local profile in `movies.json`, separate from TV backups and Trakt.
 
 ## Show card
 
@@ -67,3 +67,9 @@ Calendar rotates through library shows every minute and prioritizes the selected
 For TMDB backdrops, launch with your own TMDB API read token in `TV_TIME_TMDB_READ_TOKEN`. TV Time looks up shows by TVDB ID, caches landscape artwork locally and falls back to Trakt artwork or TVmaze when needed. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 Discover opens on trending shows with a configured Trakt client ID. Without one it uses TVmaze. The filmstrip button toggles the movie chart.
+
+### Updates and downloads
+
+Settings → About checks GitHub for a stable release at startup and daily. Automatic installation is opt-in. TV Time checks the Ed25519 signature over the version, platform archive name and SHA-256 before installing. Reopen the app to finish. Keep the extracted application in a writable location. The app signature for macOS is ad hoc and the Windows binary is unsigned.
+
+Click a result to open the system downloader. Use the magnet icon to open a magnet or the download icon to save the .torrent file. For file-only sources, a generated magnet contains the info hash only and may require public peers. On macOS, [Nazel](https://nazel.vercel.app) can handle both file types as your default client.

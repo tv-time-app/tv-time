@@ -231,6 +231,7 @@ impl App {
         let job = Task::batch([
             iced::system::theme().map(Msg::SystemMode),
             app.featured_art(),
+            app.desktop_event(desktop::Event::ScheduledCheck),
             app.scheduled_copy(),
             app.metadata_event(metadata::Event::Tick),
         ]);
@@ -431,7 +432,8 @@ impl App {
                             std::fs::read_to_string(s.dir.join("trakt-client-id")).ok()
                         })
                     })
-                    .unwrap_or_default()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| include_str!("../assets/trakt-client-id.txt").into())
                     .trim()
                     .to_owned(),
                 ..Default::default()
@@ -834,6 +836,7 @@ impl App {
                 return Task::batch([
                     art,
                     self.desktop_event(desktop::Event::Tick),
+                    self.desktop_event(desktop::Event::ScheduledCheck),
                     self.metadata_event(metadata::Event::Tick),
                     self.service(integrations::Event::Auto),
                     self.scheduled_copy(),

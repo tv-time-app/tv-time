@@ -10,6 +10,7 @@ pub enum Section {
     Desktop,
     Sync,
     Downloads,
+    About,
 }
 impl App {
     pub(super) fn preferences(&self, page: Section) -> Ui<'_> {
@@ -42,6 +43,11 @@ impl App {
                 Section::Desktop,
                 "Desktop & alerts",
                 "M3 4H21V17H3ZM12 17V21M8 21H16",
+            ),
+            (
+                Section::About,
+                "About",
+                "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 11V16M12 8V8.1",
             ),
         ];
         let mut rail =
@@ -210,6 +216,7 @@ impl App {
                         CONTROL,
                     ));
             }
+            Section::About => body = body.push(self.about_settings()),
             Section::Desktop => body = body.push(self.desktop_settings()),
             Section::Data => {
                 let m = &self.metadata;
