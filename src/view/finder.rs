@@ -27,12 +27,12 @@ impl App {
         let s = &self.services;
         let p = self.colors();
         let dismiss = msg(Service::CloseFinder);
-        let Some(show) = self.library.show(finder.show) else {
+        let series = finder.show.and_then(|id| self.library.show(id));
+        let Some(name) = finder.movie.as_ref().or_else(|| series.map(|s| &s.name)) else {
             return ghost(lang.label("Close"), dismiss).into();
         };
-        let id = show.id;
         let header = row![
-            text(single_line(&show.name, 462., 20., SEMIBOLD))
+            text(single_line(name, 462., 20., SEMIBOLD))
                 .font(SEMIBOLD)
                 .size(20)
                 .width(Fill),
@@ -46,54 +46,60 @@ impl App {
         ]
         .align_y(Center)
         .spacing(8);
-        let season = match finder.scope {
-            Scope::Season(n) => Some(n),
-            Scope::Episode(eid) => show
+        let mut options = if let Some(show) = series {
+            let id = show.id;
+            let season = match finder.scope {
+                Scope::Season(n) => Some(n),
+                Scope::Episode(eid) => show
+                    .episodes
+                    .iter()
+                    .find(|ep| ep.id == eid)
+                    .map(|ep| ep.season),
+                Scope::Show => None,
+            };
+            let mut scopes = vec![Choice(Scope::Show, "Complete series".into())];
+            let seasons = show
                 .episodes
                 .iter()
-                .find(|ep| ep.id == eid)
-                .map(|ep| ep.season),
-            Scope::Show => None,
-        };
-        let mut scopes = vec![Choice(Scope::Show, "Complete series".into())];
-        let seasons = show
-            .episodes
-            .iter()
-            .map(|ep| ep.season)
-            .collect::<std::collections::BTreeSet<_>>();
-        scopes.extend(
-            seasons
-                .into_iter()
-                .map(|n| Choice(Scope::Season(n), format!("{} {n}", lang.label("Season")))),
-        );
-        let current = scopes
-            .iter()
-            .find(|c| c.0 == season.map_or(Scope::Show, Scope::Season))
-            .cloned();
-        let mut options = row![
-            pick_list(scopes, current, move |v| msg(Service::Find(id, v.0)))
-                .padding([8, 12])
-                .text_size(13)
-                .style(|t, _| menu_style(t))
-        ]
-        .align_y(Center)
-        .spacing(8);
-        if let Some(n) = season {
-            let mut episodes = vec![Choice(Scope::Season(n), "Full season".into())];
-            episodes.extend(
-                show.episodes
-                    .iter()
-                    .filter(|e| e.season == n)
-                    .map(|ep| Choice(Scope::Episode(ep.id), ep.code())),
+                .map(|ep| ep.season)
+                .collect::<std::collections::BTreeSet<_>>();
+            scopes.extend(
+                seasons
+                    .into_iter()
+                    .map(|n| Choice(Scope::Season(n), format!("{} {n}", lang.label("Season")))),
             );
-            let current = episodes.iter().find(|c| c.0 == finder.scope).cloned();
-            options = options.push(
-                pick_list(episodes, current, move |v| msg(Service::Find(id, v.0)))
+            let current = scopes
+                .iter()
+                .find(|c| c.0 == season.map_or(Scope::Show, Scope::Season))
+                .cloned();
+            let mut options = row![
+                pick_list(scopes, current, move |v| msg(Service::Find(id, v.0)))
                     .padding([8, 12])
                     .text_size(13)
-                    .style(|t, _| menu_style(t)),
-            );
-        }
+                    .style(|t, _| menu_style(t))
+            ]
+            .align_y(Center)
+            .spacing(8);
+            if let Some(n) = season {
+                let mut episodes = vec![Choice(Scope::Season(n), "Full season".into())];
+                episodes.extend(
+                    show.episodes
+                        .iter()
+                        .filter(|e| e.season == n)
+                        .map(|ep| Choice(Scope::Episode(ep.id), ep.code())),
+                );
+                let current = episodes.iter().find(|c| c.0 == finder.scope).cloned();
+                options = options.push(
+                    pick_list(episodes, current, move |v| msg(Service::Find(id, v.0)))
+                        .padding([8, 12])
+                        .text_size(13)
+                        .style(|t, _| menu_style(t)),
+                );
+            }
+            options
+        } else {
+            row![]
+        };
         let engines = std::iter::once(Provider(None))
             .chain(
                 Engine::ALL
@@ -244,7 +250,7 @@ impl App {
                 .is_some_and(|hit| hit.torrent.is_empty() && hit.origin.is_some())
             {
                 "Saving may look up the magnet hash via iTorrents."
-            } else if s.target.is_none() {
+            } else if finder.movie.is_none() && s.target.is_none() {
                 "Check the listing for all episodes before adding a pack."
             } else if !s.connected {
                 "Connect a client in More options or save a file."

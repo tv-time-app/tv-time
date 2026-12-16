@@ -799,10 +799,11 @@ impl App {
                 } else {
                     s.search_epoch += 1;
                 }
-                let mut source = s.source.for_target(
-                    auto.or(s.target)
-                        .or_else(|| s.finder.as_ref().map(|f| (f.show, 0))),
-                )?;
+                let mut source =
+                    s.source
+                        .for_target(auto.or(s.target).or_else(|| {
+                            s.finder.as_ref().and_then(|f| f.show.map(|id| (id, 0)))
+                        }))?;
                 source.engine = s.active_engine();
                 let all = s.all_sources();
                 s.searching = true;
@@ -1151,7 +1152,7 @@ impl App {
                             input,
                             s.target
                                 .map(|t| t.0)
-                                .or_else(|| s.finder.as_ref().map(|f| f.show)),
+                                .or_else(|| s.finder.as_ref().and_then(|f| f.show)),
                         )?;
                         if let Some(f) = &mut s.finder {
                             f.adding = Some(s.search_epoch);

@@ -5,6 +5,10 @@ use scraper::{ElementRef, Html, Selector};
 
 #[derive(Default)]
 pub struct Charts {
+    pub saved_view: bool,
+    saved: Week,
+    watched: std::collections::BTreeSet<String>,
+    load_error: bool,
     pub visible: bool,
     pub loading: bool,
     pub filter: String,
@@ -13,12 +17,12 @@ pub struct Charts {
     pub current: usize,
     pub(crate) error: Option<String>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Week {
     pub(crate) date: NaiveDate,
     pub(crate) entries: Vec<Movie>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Movie {
     pub(crate) rank: u8,
     pub(crate) previous: String,
@@ -29,6 +33,10 @@ pub(crate) struct Movie {
 }
 #[derive(Clone, Debug)]
 pub enum Event {
+    ToggleSaved,
+    Save(usize),
+    Watch(usize),
+    Search(usize),
     Open,
     Back,
     Filter(String),
@@ -164,7 +172,7 @@ async fn fetch(year: i32) -> Result<Vec<Week>, String> {
 impl App {
     pub fn chart_event(&mut self, e: Event) -> Task<Msg> {
         use Event::*;
-        let load_posters = matches!(e, Open | Loaded(Ok(_)));
+        let load_posters = matches!(e, Open | ToggleSaved | Loaded(Ok(_)));
         let s = &mut self.charts;
         match e {
             Open => {
@@ -188,6 +196,53 @@ impl App {
                     Err(e) => s.error = Some(e),
                 }
             }
+            ToggleSaved => {
+                s.saved_view = !s.saved_view;
+                s.filter.clear();
+            }
+            Search(index) => {
+                if let Some(m) = s.latest().and_then(|w| w.entries.get(index)) {
+                    self.services.movie_finder(m.title.clone());
+                    return Task::batch([
+                        self.run_finder_search(),
+                        operation::focus("finder-input"),
+                    ]);
+                }
+            }
+            Save(index) | Watch(index) => {
+                let Some(movie) = s.latest().and_then(|w| w.entries.get(index)).cloned() else {
+                    return Task::none();
+                };
+                let mut saved = s.saved.clone();
+                let mut watched = s.watched.clone();
+                let key = movie.key();
+                if matches!(e, Save(_)) {
+                    if s.is_saved(&movie) {
+                        saved.entries.retain(|v| v.key() != key);
+                    } else {
+                        saved.entries.insert(0, movie);
+                    }
+                } else if !watched.remove(&key) {
+                    watched.insert(key);
+                }
+                let persist = || -> std::io::Result<()> {
+                    let dir = &self
+                        .store
+                        .as_ref()
+                        .ok_or_else(|| std::io::Error::other("No store"))?
+                        .dir;
+                    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                    serde_json::to_writer(&mut file, &(&saved, &watched))?;
+                    file.persist(dir.join("movies.json"))?;
+                    Ok(())
+                };
+                if s.load_error || persist().is_err() {
+                    self.error = Some("Could not save your movie changes.".into());
+                } else {
+                    s.saved = saved;
+                    s.watched = watched;
+                }
+            }
             Back => s.visible = false,
             Filter(query) => s.filter = query,
             Poster(id, Some(bytes)) if !self.library.hide_art => {
@@ -195,7 +250,7 @@ impl App {
                     .insert(id, iced::widget::image::Handle::from_bytes(bytes));
             }
             Movie(index, trailer) => {
-                if let Some(m) = s.archive.get(s.current).and_then(|w| w.entries.get(index)) {
+                if let Some(m) = s.latest().and_then(|w| w.entries.get(index)) {
                     let link = if trailer {
                         m.trailer
                             .as_ref()
@@ -217,7 +272,7 @@ impl App {
             && s.visible
             && !self.library.hide_art
             && let Ok(client) = &self.client
-            && let Some(week) = s.archive.get(s.current)
+            && let Some(week) = s.latest()
         {
             return Task::batch(
                 week.entries
@@ -234,9 +289,49 @@ impl App {
         Task::none()
     }
 }
+impl Movie {
+    fn key(&self) -> String {
+        self.imdb
+            .map(|id| format!("tt{id}"))
+            .unwrap_or_else(|| format!("title:{}", self.title.to_lowercase()))
+    }
+}
 impl Charts {
+    pub fn load(store: Option<&Store>) -> Self {
+        let Some(store) = store else {
+            return Self::default();
+        };
+        let path = store.dir.join("movies.json");
+        if !path.exists() {
+            return Self::default();
+        }
+        match std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            Some((saved, watched)) => Self {
+                saved,
+                watched,
+                ..Default::default()
+            },
+            None => Self {
+                load_error: true,
+                ..Default::default()
+            },
+        }
+    }
+    pub(crate) fn is_saved(&self, m: &Movie) -> bool {
+        self.saved.entries.iter().any(|v| v.key() == m.key())
+    }
+    pub(crate) fn is_watched(&self, m: &Movie) -> bool {
+        self.watched.contains(&m.key())
+    }
     pub(crate) fn latest(&self) -> Option<&Week> {
-        self.archive.get(self.current)
+        if self.saved_view {
+            Some(&self.saved)
+        } else {
+            self.archive.get(self.current)
+        }
     }
     pub(crate) fn poster(&self, id: u64) -> Option<iced::widget::image::Handle> {
         self.posters.get(&id).cloned()
@@ -258,7 +353,7 @@ mod tests {
                 .map(|rank| Movie {
                     rank,
                     title: format!("Film {rank}"),
-                    imdb: Some(123),
+                    imdb: Some(u64::from(rank)),
                     trailer: Some("sample".into()),
                     previous: "(2)".into(),
                     rating: "7.5".into(),
@@ -273,6 +368,25 @@ mod tests {
         assert!(
             sim.into_messages()
                 .any(|m| matches!(m, Msg::Chart(Event::Movie(7, false))))
+        );
+        for key in ["add", "watch", "search"] {
+            let mut sim =
+                iced_test::Simulator::with_size(Default::default(), app.window, app.view());
+            sim.point_at(iced::Point::new(85., 150.));
+            sim.click(iced::widget::Id::from(format!("movie-{key}-7")))
+                .unwrap();
+            let events = sim.into_messages().collect::<Vec<_>>();
+            assert_eq!(events.len(), 1);
+            for e in events {
+                let _ = app.update(e);
+            }
+        }
+        assert_eq!(app.services.term, "Film 8");
+        assert!(app.services.target.is_none());
+        crate::ui_tests::snapshot(&app, "movie-search");
+        let saved = Charts::load(app.store.as_ref());
+        assert!(
+            saved.is_saved(&saved.saved.entries[0]) && saved.is_watched(&saved.saved.entries[0])
         );
     }
     #[test]

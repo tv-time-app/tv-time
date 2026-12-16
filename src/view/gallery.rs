@@ -458,7 +458,11 @@ impl App {
                         )
                         .border(iced::border::rounded(COVER_RADIUS))
                 });
-                let mut card = stack![base, number];
+                let mut card = stack![base];
+                if !charts.saved_view {
+                    card = card.push(number);
+                }
+
                 if movie.trailer.is_some() {
                     let play = button(
                         container(icon("M7 4L20 12L7 20Z").width(15).height(15).style(|_, _| {
@@ -489,18 +493,95 @@ impl App {
                             .padding(9),
                     );
                 }
-                grid = grid.push(card);
+                let saved = charts.is_saved(movie);
+                let watched = charts.is_watched(movie);
+                let control = |key: &str, label: &str, path: &str, active: bool, event| {
+                    let glyph = icon(path)
+                        .width(18)
+                        .height(18)
+                        .style(move |_, _| svg::Style {
+                            color: Some(if active { Color::BLACK } else { Color::WHITE }),
+                        });
+                    let btn = button(
+                        container(glyph)
+                            .center(34)
+                            .id(format!("movie-{key}-{index}")),
+                    )
+                    .padding(0)
+                    .on_press(Msg::Chart(event))
+                    .style(move |_, status| {
+                        button::Style {
+                            border: iced::border::rounded(18),
+                            ..Default::default()
+                        }
+                        .with_background(if active {
+                            Color::WHITE
+                        } else {
+                            Color::WHITE.scale_alpha(if status == button::Status::Hovered {
+                                0.24
+                            } else {
+                                0.
+                            })
+                        })
+                    });
+                    self.hint(btn, label.into())
+                };
+                let actions = row![
+                    control(
+                        "add",
+                        if saved {
+                            "Remove from saved movies"
+                        } else {
+                            "Add to saved movies"
+                        },
+                        if saved {
+                            "M5 12H19"
+                        } else {
+                            "M12 5V19M5 12H19"
+                        },
+                        saved,
+                        charts::Event::Save(index)
+                    ),
+                    control(
+                        "watch",
+                        if watched {
+                            "Mark unwatched"
+                        } else {
+                            "Mark watched"
+                        },
+                        "M4 12L9 17L20 6",
+                        watched,
+                        charts::Event::Watch(index)
+                    ),
+                    control(
+                        "search",
+                        "Search torrents",
+                        "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
+                        false,
+                        charts::Event::Search(index)
+                    )
+                ]
+                .spacing(3);
+                let overlay = container(container(actions).padding(4).style(|_| {
+                    bg(Color::BLACK.scale_alpha(0.87)).border(iced::border::rounded(23))
+                }))
+                .center_x(Fill)
+                .center_y(width * COVER_RATIO);
+                grid = grid.push(hover(card, overlay));
             }
             if count == 0 {
                 body = body.push(note("No matching movies."));
             }
-            body = body.push(grid).push(
-                note(format!(
-                    "TorrentFreak   ·   {}",
-                    week.date.format("%B %-d, %Y")
-                ))
-                .size(12),
-            );
+            body = body.push(grid);
+            if !charts.saved_view {
+                body = body.push(
+                    note(format!(
+                        "TorrentFreak   ·   {}",
+                        week.date.format("%B %-d, %Y")
+                    ))
+                    .size(12),
+                );
+            }
         } else if charts.loading {
             for i in 0..10 {
                 grid = grid.push(loading_tile(width, i));
@@ -612,7 +693,19 @@ mod tests {
                 for page in [Page::Library, Page::Discover] {
                     app.page = page;
                     let mut sim = Simulator::with_size(Default::default(), app.window, app.view());
-                    assert!(sim.find(lang.label("Search")).is_err());
+                    let field = sim
+                        .find(Id::new(if page == Page::Discover {
+                            "search"
+                        } else {
+                            "filter"
+                        }))
+                        .unwrap()
+                        .visible_bounds()
+                        .unwrap();
+                    assert!(field.x > width / 2. && field.width > 32.);
+                    if page == Page::Discover {
+                        sim.find(Id::new("clear-search")).unwrap();
+                    }
                     if page == Page::Discover {
                         sim.click(Id::new("genre-button")).unwrap();
                         assert!(

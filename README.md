@@ -9,7 +9,7 @@ Install Rust through rustup. Run `cargo run --locked` from the app directory. Th
 - **Calendar** opens on the current month. Click the month title to jump to another month or return to today. Use the left and right arrow keys to step between months. Filter shows at the top right. The date card and its bulk watch action respect this filter. Select a date to see its episodes. Hover over an episode for details or use its separate watched control. Settings → Calendar options includes the monthly unwatched list.
 - **Library** shows the saved count when you hover over its watch filter. Search locally with Command-F or Ctrl-F. Cycle All shows → Unwatched → Watched with one button. A show counts as watched when all eligible aired episodes have been watched. Future episodes do not change that status. Sort and switch between posters and lists in Settings → Library & metadata.
 - **Discover** searches 320 ms after you pause typing. Press Enter to search immediately. Press Command-K or Ctrl-K to open it. Catalog data comes from TVmaze or Trakt. Original poster artwork loads on demand. Weekly movie chart posters use MetaHub with IMDb identifiers. Click Discover or press Escape to return from the chart. A neutral placeholder remains when a poster cannot be loaded.
-- **Library and Discover** have search on the left and a genre filter on the right. Hover over the toolbar icons for labels. Choose **All genres** to clear it. Scroll toward the bottom to load more available shows automatically.
+- **Library and Discover** group search and the genre filter on the top right. Hover over the toolbar icons for labels. Choose **All genres** to clear it. Scroll toward the bottom to load more available shows automatically.
 - **Settings** opens over the current screen. Choose Light, Dark or System, configure metadata refresh, change the interface language or adjust desktop alerts. Close with Escape or click outside. Local watch history and schedules work offline.
 
 ## Trakt and backups
@@ -21,6 +21,8 @@ Review sync compares watched episodes and collection records. Choose local appli
 Import previews legacy DuckieTV JSON with TVDB or Trakt identifiers. A Trakt-based lookup needs a public client ID. Examine every skipped item and keep the original file. Legacy settings and credentials are not restored wholesale. A TV Time restore replaces the library after review. A recovery copy precedes application. Native exports omit live transfer links, passwords and account tokens.
 
 Automatic copies are off by default. Daily, weekly and monthly schedules write the first available snapshot of each local calendar period while the app is running. These copies remain under `Recovery/Scheduled` until removed.
+
+Hover over a movie poster to save it, toggle watched or search all torrent sources for its title. Use the bookmark in the chart toolbar to switch between rankings and saved movies. Movie marks and saved movies stay in the local profile in `movies.json`, separate from TV backups and Trakt.
 
 ## Show card
 

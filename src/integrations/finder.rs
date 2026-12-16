@@ -12,7 +12,8 @@ pub enum Scope {
 }
 
 pub struct Finder {
-    pub show: u64,
+    pub show: Option<u64>,
+    pub movie: Option<String>,
     pub scope: Scope,
     pub engine: Option<Engine>,
     pub selected: Option<usize>,
@@ -21,6 +22,21 @@ pub struct Finder {
 }
 
 impl Services {
+    pub(crate) fn movie_finder(&mut self, title: String) {
+        self.close_finder();
+        self.reset_search();
+        self.target = None;
+        let previous_term = std::mem::replace(&mut self.term, title.clone());
+        self.finder = Some(Finder {
+            show: None,
+            movie: Some(title),
+            scope: Scope::Show,
+            engine: None,
+            selected: None,
+            adding: None,
+            previous_term,
+        });
+    }
     pub fn active_engine(&self) -> Engine {
         self.finder
             .as_ref()
@@ -80,7 +96,8 @@ impl Services {
         let previous_term = std::mem::replace(&mut self.term, term);
         self.target = target;
         self.finder = Some(Finder {
-            show,
+            show: Some(show),
+            movie: None,
             scope,
             engine,
             selected: None,
@@ -92,7 +109,7 @@ impl Services {
 }
 
 impl App {
-    pub(super) fn run_finder_search(&mut self) -> Task<Msg> {
+    pub(crate) fn run_finder_search(&mut self) -> Task<Msg> {
         let s = &mut self.services;
         if !s.can_search() || s.term.trim().is_empty() {
             return Task::none();

@@ -116,6 +116,11 @@ impl App {
                 _ => return space().width(Fill).into(),
             };
         let p = self.colors();
+        let placeholder = if self.window.width < 980. {
+            lang.label("Search")
+        } else {
+            placeholder
+        };
         let mut field = row![
             icon(LENS)
                 .width(16)
@@ -162,10 +167,17 @@ impl App {
             );
         }
         container(field)
-            .padding(iced::Padding::default().left(13).right(8).top(3).bottom(3))
+            .padding(iced::Padding::default().left(10).right(6).top(1).bottom(1))
             .max_width(268)
             .width(Fill)
-            .style(|t| bg(Colors::of(t).card).border(iced::border::rounded(20)))
+            .style(|t| {
+                let p = Colors::of(t);
+                bg(p.ink.scale_alpha(0.065)).border(
+                    iced::border::rounded(12)
+                        .color(p.ink.scale_alpha(0.05))
+                        .width(1),
+                )
+            })
             .into()
     }
     fn index_search(&self) -> Option<Msg> {
@@ -324,11 +336,28 @@ impl App {
         })
         .on_press(Msg::Setting(Section::Home));
         if self.charts.visible {
-            tools = tools.push(
-                text(lang.label("Weekly movie chart"))
+            tools = tools.push(tool(
+                "saved-movies",
+                if self.charts.saved_view {
+                    "Weekly movie chart"
+                } else {
+                    "Saved movies"
+                },
+                "M6 3H18V21L12 16L6 21Z",
+                self.charts.saved_view,
+                Msg::Chart(charts::Event::ToggleSaved),
+            ));
+            if self.window.width >= 1180. {
+                tools = tools.push(
+                    text(if self.charts.saved_view {
+                        "Saved movies"
+                    } else {
+                        lang.label("Weekly movie chart")
+                    })
                     .size(14)
                     .font(SEMIBOLD),
-            );
+                );
+            }
         }
         tools.push(settings).into()
     }
@@ -390,21 +419,27 @@ impl App {
         } else {
             16.
         };
-        let calendar = self.page == Page::Schedule && !self.backlog;
-        let right: Ui = if calendar {
+        let search_right = matches!(self.page, Page::Schedule | Page::Library | Page::Discover);
+        let right: Ui = if search_right {
             container(
                 row![self.top_search(), self.top_actions()]
                     .spacing(8)
                     .align_y(Center),
             )
-            .max_width(360)
+            .max_width(if self.charts.visible {
+                510
+            } else if self.page == Page::Schedule {
+                328
+            } else {
+                420
+            })
             .width(Fill)
             .into()
         } else {
             self.top_actions()
         };
         let bar = row![
-            container(if calendar {
+            container(if search_right {
                 space().into()
             } else {
                 self.top_search()

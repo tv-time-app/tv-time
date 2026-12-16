@@ -419,7 +419,7 @@ impl App {
             title_pressed: false,
             desktop: desktop::Desktop::load(store.as_ref()),
             media: Default::default(),
-            charts: Default::default(),
+            charts: charts::Charts::load(store.as_ref()),
             metadata: metadata::Metadata::load(store.as_ref()),
             display: DisplayPrefs::load(store.as_ref()),
             system_mode: iced::theme::Mode::None,
