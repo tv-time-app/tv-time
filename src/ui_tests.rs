@@ -896,7 +896,7 @@ fn card_actions_and_pack_scopes_keep_the_calendar_in_place() {
 fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
     use iced::widget::Id;
     let (_dir, mut app) = fixture();
-    for width in [820., 1440.] {
+    for width in [820., 979., 980., 1280., 1440.] {
         app.window = Size::new(width, 740.);
         for page in [Page::Library, Page::Discover, Page::Schedule] {
             app.page = page;
@@ -908,6 +908,17 @@ fn toolbar_controls_keep_search_and_bulk_edits_in_scope() {
                 .visible_bounds()
                 .unwrap();
             assert!((tabs.center_x() - width / 2.).abs() < 1.);
+            if page == Page::Library {
+                let mut bounds = |id| sim.find(Id::new(id)).unwrap().visible_bounds().unwrap();
+                let filter = bounds("watch-glass");
+                let genre = bounds("genre-button");
+                let search = bounds("field-glass");
+                assert!((filter.center_x() - tabs.center_x()).abs() < 1.);
+                assert!(filter.y >= tabs.y + tabs.height);
+                assert!(filter.x + filter.width < genre.x);
+                assert!(genre.x + genre.width < search.x);
+                assert!(search.x + search.width <= width);
+            }
             assert!(settings.x > tabs.x + tabs.width);
             assert!(settings.x + settings.width <= width);
         }

@@ -157,7 +157,7 @@ impl App {
             );
         } else {
             if self.page == Page::Library {
-                right = right.push(
+                mid = mid.push(
                     container(row![
                         segment(
                             "All",
@@ -185,7 +185,8 @@ impl App {
                 .push(container(self.top_search()).width(if compact { 160 } else { 236 }));
         }
         let mut bar = row![container(left).width(Fill), mid].align_y(Center);
-        if calendar {
+        // Match the equal-width side columns of the navigation row above.
+        if calendar || self.page == Page::Library {
             bar = bar.push(container(right).align_right(Fill))
         } else {
             bar = bar.push(right)
