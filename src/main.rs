@@ -28,6 +28,7 @@ mod transfers;
 
 mod provider;
 mod store;
+mod stream;
 mod view;
 
 use chrono::{Datelike, Local, Months, NaiveDate, Utc};
@@ -109,6 +110,10 @@ enum WatchFilter {
 
 #[derive(Clone, Debug)]
 enum Msg {
+    Intro(view::Intro),
+    OpenShow(u64),
+    DismissBanner,
+    SearchDiscover(String),
     Download(Box<downloads::Event>),
     Week(bool),
     SearchFocus,
@@ -197,6 +202,8 @@ enum Msg {
 }
 
 struct App {
+    welcome: view::Welcome,
+    banner: Option<(u64, u64)>,
     week: Option<NaiveDate>,
     search_open: bool,
     preview: Option<(u64, u64)>,
@@ -256,6 +263,7 @@ impl App {
     fn boot() -> (Self, Task<Msg>) {
         let mut app = Self::with_store(Store::open());
         let job = Task::batch([
+            app.first_run(),
             iced::system::theme().map(Msg::SystemMode),
             app.featured_art(),
             app.desktop_event(desktop::Event::ScheduledCheck),
@@ -450,6 +458,8 @@ impl App {
         };
         let today = Local::now().date_naive();
         Self {
+            welcome: Default::default(),
+            banner: None,
             week: None,
             search_open: false,
             preview: None,
@@ -563,6 +573,7 @@ impl App {
         let layout = |app: &App| {
             (
                 app.page,
+                app.selection.is_some(),
                 app.backlog,
                 app.charts.visible,
                 app.search_open || !app.calendar_filter.is_empty(),
@@ -597,7 +608,30 @@ impl App {
             Msg::Hero(token, id, Some(bytes)) if self.request == token => {
                 self.hero = Some((id, iced::widget::image::Handle::from_bytes(bytes)))
             }
+            Msg::Intro(e) => return self.intro(e),
+            Msg::OpenShow(id)
+                if id < migration::TRAKT_BASE
+                    && self.library.show(id).is_some()
+                    && open::that_detached(format!("https://www.tvmaze.com/shows/{id}"))
+                        .is_err() =>
+            {
+                self.error = Some("Could not open TVmaze.".into())
+            }
+            Msg::DismissBanner => {
+                self.banner = None;
+                self.metadata.unavailable = false;
+            }
+            Msg::SearchDiscover(term) => {
+                self.calendar_filter.clear();
+                self.search_open = false;
+                self.browse.genre = None;
+                let _ = self.update(Msg::Go(Page::Discover));
+                return self.query_changed(term);
+            }
             Msg::SearchFocus => {
+                if self.page == Page::Library && self.selection.is_some() {
+                    self.selection = None;
+                }
                 if self.page == Page::Schedule && !self.backlog {
                     self.search_open = !self.search_open && self.calendar_filter.is_empty();
                     if !self.search_open {
@@ -826,6 +860,10 @@ impl App {
                 }
                 let next = match key.as_ref() {
                     Key::Character(",") if modifiers.command() => Msg::Setting(view::Section::Home),
+                    Key::Named(Named::Escape) if self.downloads.popover => {
+                        downloads::msg(downloads::Event::Popover)
+                    }
+                    Key::Named(Named::Escape) if self.search_open => Msg::SearchFocus,
                     Key::Named(Named::Escape) if self.preview.is_some() => Msg::ClosePreview,
                     Key::Named(Named::Escape) if self.charts.visible => {
                         Msg::Chart(charts::Event::Back)
@@ -964,6 +1002,17 @@ impl App {
                 });
             }
             Msg::Go(page) => {
+                if self.welcome.adding {
+                    return Task::none();
+                }
+                if self.welcome.active {
+                    self.query.clear();
+                    self.results = None;
+                }
+                self.welcome = Default::default();
+                self.downloads.popover = false;
+                self.search_open = false;
+                self.calendar_filter.clear();
                 self.undo_watch.clear();
                 if self.page == Page::Transfers && page != Page::Transfers {
                     self.services.leave_transfers();
@@ -1237,6 +1286,11 @@ impl App {
                 return task;
             }
             Msg::Select(id) => {
+                if self.page == Page::Schedule && self.search_open {
+                    self.search_open = false;
+                    self.calendar_filter.clear();
+                    self.page = Page::Library;
+                }
                 self.cancel();
                 self.selection = Some(id);
                 if !self.library.hide_art

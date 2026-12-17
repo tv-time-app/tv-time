@@ -210,10 +210,9 @@ fn verify(data: Vec<u8>, expected: Option<&str>) -> Outcome<Input> {
     if data.len() > FILE_LIMIT {
         return Err("Torrent metadata exceeds 16 MiB.".into());
     }
-    super::metainfo::valid(&data).ok_or("The source did not return valid torrent metadata.")?;
     let input = Input::File(data);
-    let hash = input.hash()?;
-    if expected.is_some_and(|e| !e.eq_ignore_ascii_case(&hash)) {
+    let identity = super::metainfo::Identity::from_input(&input)?;
+    if expected.is_some_and(|e| !identity.has_digest(e)) {
         return Err(BAD_HASH.into());
     }
     Ok(input)
@@ -227,12 +226,13 @@ pub(super) async fn cached_file(hash: &str) -> Outcome<Input> {
     verify(bytes, Some(hash))
 }
 
-pub(super) async fn file(
-    fetch: &impl Fetch,
-    engine: Engine,
-    url: &Url,
-    expected: Option<&str>,
-) -> Outcome<Input> {
+/// A fallback must be the magnet from this same result. Denials, redirects,
+/// untrusted URLs and failed integrity checks must never trigger fallback.
+pub(crate) fn missing_file(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 410 | 500 | 502..=504)
+}
+
+fn validated_file(engine: Engine, url: &Url, expected: Option<&str>) -> Outcome<Url> {
     // Normalize legacy links again in case a result predates this version.
     let normalized;
     let url = if cache_hash(url).is_some() {
@@ -254,7 +254,30 @@ pub(super) async fn file(
     {
         return Err(BAD_HASH.into());
     }
-    verify(fetch.get(engine, url, true).await?, expected.or(cached))
+    Ok(url.clone())
+}
+pub(super) async fn direct_or_magnet(engine: Engine, url: &Url, magnet: &str) -> Outcome<Input> {
+    let hash = super::magnet_hash(magnet).ok_or(BAD_HASH)?;
+    let url = validated_file(engine, url, Some(&hash))?;
+    let res = request(&url, true).await?;
+    if missing_file(res.status()) {
+        return Ok(Input::Magnet(magnet.into()));
+    }
+    let input = Input::File(read(res, FILE_LIMIT).await?);
+    super::check_listing(&input, magnet)?;
+    Ok(input)
+}
+pub(super) async fn file(
+    fetch: &impl Fetch,
+    engine: Engine,
+    url: &Url,
+    expected: Option<&str>,
+) -> Outcome<Input> {
+    let url = validated_file(engine, url, expected)?;
+    verify(
+        fetch.get(engine, &url, true).await?,
+        expected.or_else(|| cache_hash(&url)),
+    )
 }
 
 #[cfg(test)]

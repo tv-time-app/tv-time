@@ -222,7 +222,11 @@ impl App {
             if let Some((caption, event)) = primary {
                 controls = controls.push(pill(caption, event, available, CONTROL));
             }
-            if item.playable {
+            if d.streaming(id) {
+                controls = controls.push(pill("Stop stream", D::StopStream, true, CONTROL));
+            } else if matches!(state, State::Downloading) {
+                controls = controls.push(pill("Stream", D::Stream(id), available, FIRE));
+            } else if item.playable {
                 controls = controls.push(pill("Play", D::Play(id), available, FIRE));
             }
             let tool = |key, label, path, event| {
@@ -343,7 +347,7 @@ impl App {
         .into()
     }
 
-    fn download_options(&self, width: f32) -> Ui<'_> {
+    pub(super) fn download_options(&self, width: f32) -> Ui<'_> {
         let d = &self.downloads;
         let valid = rate_valid(&d.down) && rate_valid(&d.up);
         let rate = |label: &'static str, field: &str, id: &'static str, event: fn(String) -> D| {
@@ -461,6 +465,129 @@ impl App {
         .spacing(8)
         .align_y(Center);
         panel(content.push(divider()).push(footer))
+    }
+}
+
+impl App {
+    pub(super) fn download_popover(&self) -> Ui<'_> {
+        let d = &self.downloads;
+        let mut list = column![].spacing(13);
+        if d.jobs.is_empty() {
+            list = list.push(
+                note(if d.busy {
+                    "Preparing download…"
+                } else if d.manual.is_some() {
+                    "Select files to start."
+                } else {
+                    "No downloads yet."
+                })
+                .size(14),
+            );
+        }
+        for job in &d.jobs {
+            let id = job.id;
+            let (status, path, label, event) = match &job.state {
+                State::Failed(e) => (
+                    e.clone(),
+                    "M20 11A8 8 0 1 0 18 17M20 4V11H13",
+                    "Retry",
+                    D::Resume(id),
+                ),
+                State::Paused => (
+                    format!("Paused · {} of {}", bytes(job.done), bytes(job.total)),
+                    "M6 4V20L19 12Z",
+                    "Resume",
+                    D::Resume(id),
+                ),
+                State::Completed | State::Seeding => (
+                    format!(
+                        "{} · {}",
+                        bytes(job.total),
+                        if job.state == State::Seeding {
+                            "Seeding"
+                        } else {
+                            "Complete"
+                        }
+                    ),
+                    FOLDER,
+                    "Reveal",
+                    D::Reveal(id),
+                ),
+                State::Queued => ("Queued".into(), PRIORITY, "Move to front", D::Priority(id)),
+                _ => (
+                    format!(
+                        "{} of {}  ·  {}/s",
+                        bytes(job.done),
+                        bytes(job.total),
+                        bytes(job.speed)
+                    ),
+                    "M8 5V19M16 5V19",
+                    "Pause",
+                    D::Pause(id),
+                ),
+            };
+            let info = column![
+                text(single_line(&job.title, 256., 14., SEMIBOLD))
+                    .font(SEMIBOLD)
+                    .size(14),
+                progress_bar(0.0..=1., ratio(job.done, job.total))
+                    .girth(3)
+                    .style(|t| {
+                        let p = Colors::of(t);
+                        progress_bar::Style {
+                            background: p.control.into(),
+                            bar: p.ink.into(),
+                            border: iced::border::rounded(3),
+                        }
+                    }),
+                note(single_line(&status, 256., 12., BODY)).size(12)
+            ]
+            .spacing(6)
+            .width(Fill);
+            list = list.push(
+                row![
+                    info,
+                    self.top_icon("quick-job", label, path, false, Some(dl(event)))
+                ]
+                .spacing(12)
+                .align_y(Center),
+            );
+        }
+        let mut header =
+            row![text("Downloads").font(SEMIBOLD).size(15).width(Fill)].align_y(Center);
+        if d.jobs.iter().any(|j| j.state == State::Completed) {
+            header = header.push(ghost("Clear done", dl(D::ClearDone)).padding(4))
+        }
+        let panel = container(
+            column![
+                header,
+                container(scroll_area(list.padding(iced::Padding::default().right(8))))
+                    .max_height(285),
+                action("Open downloads", Some(Msg::Go(Page::Downloads)), CONTROL).width(Fill)
+            ]
+            .spacing(16),
+        )
+        .width(372)
+        .padding(20)
+        .style(|t| {
+            let p = Colors::of(t);
+            bg(p.sheet)
+                .border(iced::border::rounded(22).width(1).color(p.line))
+                .shadow(iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.24),
+                    offset: iced::Vector::new(0., 10.),
+                    blur_radius: 34.,
+                })
+        });
+        stack![
+            opaque(mouse_area(space().width(Fill).height(Fill)).on_press(dl(D::Popover))),
+            container(opaque(panel))
+                .align_right(Fill)
+                .padding(iced::Padding::default().top(53).right(16))
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into()
     }
 }
 

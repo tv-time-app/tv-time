@@ -11,6 +11,26 @@ mod metainfo;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub(crate) use transport::missing_file;
+
+pub(crate) fn content_id(input: &Input) -> Outcome<String> {
+    metainfo::Identity::from_input(input).map(|id| id.key())
+}
+pub(crate) fn check_listing(input: &Input, magnet: &str) -> Outcome<()> {
+    let actual = metainfo::Identity::from_input(input)?;
+    if !magnet.is_empty() && !actual.matches(&metainfo::Identity::from_magnet(magnet)?) {
+        return Err("File did not match the advertised info hash.".into());
+    }
+    Ok(())
+}
+pub(crate) async fn direct_or_magnet(hit: &Candidate) -> Outcome<Input> {
+    let engine = hit
+        .origin
+        .filter(|s| !matches!(s, Engine::Torznab | Engine::KATws))
+        .ok_or("Unavailable source.")?;
+    let url = Url::parse(&hit.torrent).map_err(|_| "Invalid torrent link.")?;
+    transport::direct_or_magnet(engine, &url, &hit.magnet).await
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Engine {
@@ -191,7 +211,12 @@ fn cache_url(hash: &str) -> String {
 /// display name, source, web seeds, or tracker list to the cache.
 pub(crate) async fn magnet_file(magnet: &str) -> Outcome<Input> {
     let hash = magnet_hash(magnet.trim()).ok_or("Paste one magnet with a valid v1 info hash.")?;
-    transport::cached_file(&hash).await
+    if hash.len() != 40 {
+        return Err("Choose a direct file for v2 metadata.".into());
+    }
+    let input = transport::cached_file(&hash).await?;
+    check_listing(&input, magnet)?;
+    Ok(input)
 }
 
 /// Keep detail and metadata requests out of search. Only resolve a selected
@@ -223,7 +248,8 @@ async fn resolve_with(
         let (detail_magnet, detail_file) = html::details(engine, &url, &page)?;
         if !detail_magnet.is_empty() {
             if !magnet.is_empty()
-                && Input::Magnet(magnet).hash()? != Input::Magnet(detail_magnet.clone()).hash()?
+                && metainfo::Identity::from_magnet(&magnet)?
+                    != metainfo::Identity::from_magnet(&detail_magnet)?
             {
                 return Err("The selected result changed. Search again.".into());
             }
@@ -244,13 +270,22 @@ async fn resolve_with(
     if torrent.is_empty()
         && let Some(hash) = &expected
     {
+        if hash.len() != 40 {
+            return Err(
+                "This source has a v2 magnet only. Select a direct file or use the magnet.".into(),
+            );
+        }
         torrent = cache_url(hash);
     }
     if torrent.is_empty() {
         return Err("This source did not offer a usable file or magnet.".into());
     }
     let url = Url::parse(&torrent).map_err(|_| "Invalid torrent link.")?;
-    transport::file(fetch, engine, &url, expected.as_deref()).await
+    let file = transport::file(fetch, engine, &url, expected.as_deref()).await?;
+    if !magnet.is_empty() {
+        check_listing(&file, &magnet)?;
+    }
+    Ok(file)
 }
 
 /// An optional diagnostic that never sends the user's search, follows a

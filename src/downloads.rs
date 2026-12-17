@@ -9,6 +9,11 @@ pub fn msg(event: Event) -> Msg {
 }
 #[derive(Debug, Clone)]
 pub enum Event {
+    Popover,
+    ClearDone,
+    Stream(i64),
+    Serving(u64, Result<crate::stream::Server>),
+    StopStream,
     Start(u64, Option<usize>),
     Ready(u64, bool, Result<Arc<Selection>>),
     Tick,
@@ -55,6 +60,10 @@ impl std::fmt::Debug for Selection {
     }
 }
 pub struct Downloads {
+    pub popover: bool,
+    pub stream: Option<crate::stream::Server>,
+    stream_token: u64,
+    pub starting: Option<i64>,
     queue: Option<Queue>,
     pub jobs: Vec<Item>,
     pub error: Option<String>,
@@ -72,6 +81,9 @@ fn complete(state: &State) -> bool {
     matches!(state, State::Completed | State::Seeding)
 }
 fn playback(job: &tv_time_engine::Job) -> Option<PathBuf> {
+    primary(job).map(|i| job.root.join(&job.meta.files[i].path))
+}
+fn primary(job: &tv_time_engine::Job) -> Option<usize> {
     job.meta
         .files
         .iter()
@@ -80,9 +92,17 @@ fn playback(job: &tv_time_engine::Job) -> Option<PathBuf> {
             (job.selected.is_empty() || job.selected.contains(i)) && choice::video(&f.path)
         })
         .max_by_key(|(_, f)| f.length)
-        .map(|(_, f)| job.root.join(&f.path))
+        .map(|(i, _)| i)
 }
 impl Downloads {
+    fn stop_stream(&mut self) {
+        self.stream_token = self.stream_token.wrapping_add(1);
+        self.stream = None;
+        self.starting = None;
+    }
+    pub fn streaming(&self, id: i64) -> bool {
+        self.stream.as_ref().is_some_and(|s| s.id == id) || self.starting == Some(id)
+    }
     pub fn new(store: Option<&Store>) -> Self {
         let mut error = None;
         let queue = store.and_then(|s| {
@@ -100,6 +120,10 @@ impl Downloads {
                     .unwrap_or_else(|| store.map(|s| s.dir.join("Downloads")).unwrap_or_default())
             });
         let mut d = Self {
+            popover: false,
+            stream: None,
+            stream_token: 0,
+            starting: None,
             queue,
             jobs: vec![],
             error,
@@ -152,6 +176,13 @@ impl Downloads {
             .as_mut()
             .ok_or("Download database unavailable.")?;
         match e {
+            Event::ClearDone => {
+                for item in &self.jobs {
+                    if item.state == State::Completed {
+                        q.remove(item.id)?
+                    }
+                }
+            }
             Event::Pause(id) => q.pause(id)?,
             Event::Resume(id) => q.resume(id)?,
             Event::Priority(id) => q.prioritize(id)?,
@@ -277,7 +308,57 @@ impl App {
         if !matches!(e, Tick) {
             self.downloads.error = None;
         }
+        if let Pause(id) | Verify(id) | Remove(id) = &e
+            && (self.downloads.starting == Some(*id)
+                || self
+                    .downloads
+                    .stream
+                    .as_ref()
+                    .is_some_and(|server| server.id == *id))
+        {
+            self.downloads.stop_stream()
+        }
         match e {
+            Popover => {
+                self.downloads.popover = !self.downloads.popover;
+                self.browse.menu = false;
+            }
+            StopStream => self.downloads.stop_stream(),
+            Stream(id) => {
+                let d = &mut self.downloads;
+                let Some(q) = d.queue.as_ref() else {
+                    return Task::none();
+                };
+                let Some((j, _)) = q
+                    .jobs()
+                    .into_iter()
+                    .find(|(j, _)| j.id == id && matches!(j.state, State::Downloading))
+                else {
+                    return Task::none();
+                };
+                let Some(index) = primary(j) else {
+                    d.error = Some("No playable file.".into());
+                    return Task::none();
+                };
+                let job = j.clone();
+                d.stop_stream();
+                let token = d.stream_token;
+                d.starting = Some(id);
+                return Task::perform(crate::stream::serve(job, index), move |r| {
+                    msg(Serving(token, r))
+                });
+            }
+            Serving(token, result) => {
+                let d = &mut self.downloads;
+                if token == d.stream_token && d.starting.take().is_some() {
+                    match result
+                        .and_then(|server| crate::stream::launch(&server.url).map(|_| server))
+                    {
+                        Ok(server) => d.stream = Some(server),
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+            }
             Start(epoch, manual) => {
                 if self.services.search_epoch != epoch
                     || self.downloads.busy
@@ -397,6 +478,12 @@ impl App {
                     }
                 }
                 d.snapshot();
+                if d.jobs
+                    .iter()
+                    .any(|j| d.streaming(j.id) && matches!(j.state, State::Failed(_)))
+                {
+                    d.stop_stream();
+                }
                 if !pairs.is_empty() {
                     self.commit(|lib| {
                         for show in &mut lib.shows {
@@ -413,6 +500,15 @@ impl App {
                 }
             }
             event => {
+                if matches!(event, ClearDone)
+                    && self
+                        .downloads
+                        .jobs
+                        .iter()
+                        .any(|j| self.downloads.streaming(j.id) && j.state == State::Completed)
+                {
+                    self.downloads.stop_stream();
+                }
                 if let Err(e) = self.downloads.command(event) {
                     self.downloads.error = Some(e)
                 }

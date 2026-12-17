@@ -187,11 +187,25 @@ impl Source {
     }
 
     pub async fn resolve(&self, hit: &Candidate, prefer_file: bool) -> Outcome<Input> {
+        self.resolve_input(hit, prefer_file, false).await
+    }
+    pub async fn resolve_download(&self, hit: &Candidate) -> Outcome<Input> {
+        self.resolve_input(hit, !hit.torrent.is_empty(), true).await
+    }
+    async fn resolve_input(
+        &self,
+        hit: &Candidate,
+        prefer_file: bool,
+        embedded: bool,
+    ) -> Outcome<Input> {
         let input = if let Some(engine) = hit.origin {
             if self.engine != engine || engine == Engine::Torznab {
                 return Err("Choose this source again.".into());
             }
-            crate::sources::resolve(hit, prefer_file).await?
+            if embedded && prefer_file && !hit.magnet.is_empty() {
+                return crate::sources::direct_or_magnet(hit).await;
+            }
+            return crate::sources::resolve(hit, prefer_file).await;
         } else {
             if self.engine != Engine::Torznab {
                 return Err("Refresh these results before adding.".into());
@@ -222,6 +236,12 @@ impl Source {
                     .send()
                     .await
                     .map_err(|_| "Could not fetch torrent file.")?;
+                if embedded
+                    && crate::sources::missing_file(response.status())
+                    && crate::sources::magnet_hash(&hit.magnet).is_some()
+                {
+                    return Ok(Input::Magnet(hit.magnet.clone()));
+                }
                 if response.status() != reqwest::StatusCode::OK {
                     return Err(format!(
                         "Torrent file unavailable (HTTP {}).",
@@ -246,10 +266,7 @@ impl Source {
                 Input::File(bytes)
             }
         };
-        let hash = input.hash()?;
-        if !hit.magnet.is_empty() && Input::Magnet(hit.magnet.clone()).hash()? != hash {
-            return Err("File did not match the advertised info hash.".into());
-        }
+        crate::sources::check_listing(&input, &hit.magnet)?;
         Ok(input)
     }
 
@@ -292,10 +309,13 @@ impl Source {
     }
     fn accepts(&self, item: &Candidate, query: &str) -> bool {
         let terms = words(&item.title);
-        words(query)
-            .iter()
-            .chain(words(&self.require).iter())
-            .all(|w| terms.contains(w))
+        // Keep the provider title intact. The final filename matcher needs the
+        // original tokens and runs its own stricter tests on automatic adds.
+        words(query).iter().all(|w| {
+            terms.contains(w)
+                || episode_alias(w)
+                    .is_some_and(|episode| terms.iter().any(|t| episode_alias(t) == Some(episode)))
+        }) && words(&self.require).iter().all(|w| terms.contains(w))
             && !words(&self.exclude).iter().any(|w| terms.contains(w))
             && item.seeds >= self.min_seeds
             && item.bytes >= self.min_mb.saturating_mul(1_000_000)
@@ -303,6 +323,17 @@ impl Source {
                 || item.bytes > 0 && item.bytes <= self.max_mb.saturating_mul(1_000_000))
     }
 }
+fn episode_alias(token: &str) -> Option<(u32, u32)> {
+    let (s, e) = token
+        .strip_prefix('s')
+        .and_then(|t| t.split_once('e'))
+        .or_else(|| token.split_once('x'))?;
+    if s.len() > 2 || e.len() > 4 || !s.bytes().chain(e.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((s.parse().ok()?, e.parse().ok()?))
+}
+
 // Manual results can have unrelated words before the show name. For automatic
 // adds, only use a title that starts with the complete show and episode code.
 pub fn exact_episode(title: &str, query: &str) -> bool {
@@ -812,6 +843,12 @@ impl Source {
             .into_iter()
             .filter(|e| !matches!(e, Engine::KATws | Engine::TheRarbg))
             .filter(|e| *e != Engine::Torznab || !self.url.trim().is_empty())
+            .filter(|e| {
+                *e != Engine::ShowRSS
+                    || words(query)
+                        .iter()
+                        .any(|w| w.starts_with('s') && episode_alias(w).is_some())
+            })
             .map(|engine| async move {
                 let mut source = self.clone();
                 source.engine = engine;
@@ -826,13 +863,25 @@ impl Source {
                     .and_then(Result::ok)
             });
         let batches = iced::futures::future::join_all(searches).await;
-        if batches.iter().all(Option::is_none) {
-            return Err("No sources responded. Try again or choose a source.".into());
-        }
-        Ok(merge_results(
-            batches.into_iter().flatten().flatten().collect(),
-        ))
+        combine_batches(batches)
     }
+}
+
+// Do not confuse a partial outage with a genuine zero-result search. Keep
+// provider details (including private feed errors) out of a combined message.
+fn combine_batches(batches: Vec<Option<Vec<Candidate>>>) -> Outcome<Vec<Candidate>> {
+    let unavailable = batches.iter().filter(|batch| batch.is_none()).count();
+    if unavailable == batches.len() {
+        return Err("No sources responded. Try again or choose a source.".into());
+    }
+    let available = batches.len() - unavailable;
+    let hits = merge_results(batches.into_iter().flatten().flatten().collect());
+    if hits.is_empty() && unavailable > 0 {
+        return Err(format!(
+            "No matches from {available} responding sources ({unavailable} unavailable). Try another search or choose one source."
+        ));
+    }
+    Ok(hits)
 }
 
 fn merge_results(mut hits: Vec<Candidate>) -> Vec<Candidate> {
@@ -866,4 +915,76 @@ fn merged_sources_keep_the_best_seeded_copy_and_origin() {
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].origin, Some(Engine::LimeTorrents));
     assert_eq!(hits[1].seeds, 15);
+}
+
+#[test]
+fn partial_outage_keeps_useful_hits_and_explains_empty_results() {
+    assert!(combine_batches(vec![None, None]).is_err());
+    assert!(
+        combine_batches(vec![Some(vec![]), Some(vec![])])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        combine_batches(vec![Some(vec![]), None])
+            .err()
+            .unwrap()
+            .contains("1 unavailable")
+    );
+    let row = Candidate {
+        title: "Ubuntu".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        combine_batches(vec![None, Some(vec![row])]).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn alternative_episode_spellings_survive_query_filtering() {
+    let source = Source::default();
+    let hit = Candidate {
+        title: "Sample 1x02 WEB".into(),
+        ..Default::default()
+    };
+    assert!(source.accepts(&hit, "Sample S01E02"));
+    assert!(!source.accepts(&hit, "Sample S01E20"));
+    assert!(!source.accepts(&hit, "Sample S01E020"));
+    assert!(!source.accepts(&hit, "Sample S02E02"));
+    assert!(episode_alias("1920x1080").is_none());
+}
+
+#[tokio::test]
+async fn embedded_fallback_requires_same_result_and_a_missing_enclosure() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let source = Source {
+        url: server.uri(),
+        ..Default::default()
+    };
+    let magnet = format!("magnet:?xt=urn:btih:{:040x}&tr=https://tracker.invalid", 1);
+    for status in [404, 410, 500, 502, 503, 504, 302, 401, 403, 429, 200] {
+        let suffix = format!("/{status}");
+        Mock::given(path(&suffix))
+            .respond_with(ResponseTemplate::new(status).set_body_string("invalid"))
+            .mount(&server)
+            .await;
+        let hit = Candidate {
+            title: "Fixture".into(),
+            magnet: magnet.clone(),
+            torrent: format!("{}{suffix}", server.uri()),
+            feed_peer: Some(*server.address()),
+            ..Default::default()
+        };
+        if matches!(status, 404 | 410 | 500 | 502..=504) {
+            assert!(
+                matches!(source.resolve_download(&hit).await,Ok(Input::Magnet(uri)) if uri==magnet)
+            );
+        } else {
+            assert!(source.resolve_download(&hit).await.is_err());
+        }
+        assert!(source.resolve(&hit, true).await.is_err());
+    }
 }

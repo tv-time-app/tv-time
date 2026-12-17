@@ -124,70 +124,8 @@ pub enum Input {
 }
 impl Input {
     pub fn hash(&self) -> Outcome<String> {
-        match self {
-            Self::Magnet(m) => {
-                // A few clients split line-delimited magnet lists. A linked task must
-                // always represent exactly one transfer.
-                if m.chars().any(char::is_control) {
-                    return Err("Paste one magnet link at a time.".into());
-                }
-                let u = Url::parse(m.trim()).map_err(|_| "Invalid magnet link.")?;
-                if u.scheme() != "magnet" {
-                    return Err("Choose a torrent file or paste a magnet link.".into());
-                }
-                for (_, v) in u.query_pairs().filter(|(k, _)| k == "xt") {
-                    let lower = v.to_lowercase();
-                    if let Some(hash) = lower.strip_prefix("urn:btih:") {
-                        if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            return Ok(hash.into());
-                        }
-                        if hash.len() == 32
-                            && let Ok(raw) =
-                                data_encoding::BASE32.decode(hash.to_uppercase().as_bytes())
-                        {
-                            return Ok(data_encoding::HEXLOWER.encode(&raw));
-                        }
-                    }
-                }
-                Err("A BitTorrent v1 info hash is required.".into())
-            }
-            Self::File(bytes) => {
-                file_hash(bytes).ok_or_else(|| "Invalid or unsupported torrent file.".into())
-            }
-        }
+        crate::sources::content_id(self)
     }
-}
-fn file_hash(bytes: &[u8]) -> Option<String> {
-    let mut decoder = bendy::decoding::Decoder::new(bytes).with_max_depth(64);
-    let mut dict = decoder.next_object().ok()??.try_into_dictionary().ok()?;
-    let mut hash = None;
-    while let Some((key, val)) = dict.next_pair().ok()? {
-        if key == b"info" {
-            let info = val.try_into_dictionary().ok()?.into_raw().ok()?;
-            if !has_v1_pieces(info)? {
-                return None;
-            }
-            hash = Some(format!("{:x}", Sha1::digest(info)));
-        }
-    }
-    drop(dict);
-    if decoder.next_object().ok()?.is_some() {
-        return None;
-    }
-    hash
-}
-/// The key must be in the info dictionary. A substring match can also
-/// succeed on a filename or a comment in a v2-only torrent.
-fn has_v1_pieces(info: &[u8]) -> Option<bool> {
-    let mut decoder = bendy::decoding::Decoder::new(info).with_max_depth(64);
-    let mut fields = decoder.next_object().ok()??.try_into_dictionary().ok()?;
-    while let Some((name, value)) = fields.next_pair().ok()? {
-        if name == b"pieces" {
-            let digests = value.try_into_bytes().ok()?;
-            return Some(!digests.is_empty() && digests.len().is_multiple_of(20));
-        }
-    }
-    Some(false)
 }
 #[derive(Clone, Debug)]
 pub enum Command {

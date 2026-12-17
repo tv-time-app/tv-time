@@ -170,6 +170,9 @@ fn handoff(input: Input, magnet_only: bool) -> Outcome<std::ffi::OsString> {
     let hash = input.hash()?;
     match input {
         Input::Magnet(uri) => Ok(uri.trim().into()),
+        Input::File(_) if magnet_only && hash.len() == 64 => {
+            Ok(format!("magnet:?xt=urn:btmh:1220{hash}").into())
+        }
         Input::File(_) if magnet_only => Ok(format!("magnet:?xt=urn:btih:{hash}").into()),
         Input::File(bytes) => {
             let mut tmp = tempfile::Builder::new()
@@ -330,6 +333,10 @@ impl Services {
             self.search_note = "Paste a single magnet with a valid v1 info hash.".into();
             return Task::none();
         };
+        if hash.len() != 40 {
+            self.search_note = "Choose a direct torrent file for this v2 magnet.".into();
+            return Task::none();
+        }
         self.searching = true;
         self.search_epoch += 1;
         let epoch = self.search_epoch;

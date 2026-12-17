@@ -365,14 +365,14 @@ impl App {
             container(
                 container(
                     row![
-                        right,
                         self.top_icon(
                             "downloads-button",
                             "Downloads",
                             DL,
-                            self.page == Page::Downloads,
-                            Some(Msg::Go(Page::Downloads))
+                            self.page == Page::Downloads || self.downloads.popover,
+                            Some(crate::downloads::msg(crate::downloads::Event::Popover))
                         ),
+                        right,
                         gear
                     ]
                     .align_y(Center)

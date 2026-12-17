@@ -1,14 +1,62 @@
 use super::*;
 use iced::widget::column;
 
-const GUTTER: f32 = 18.;
 const SCROLL_SPACE: f32 = 12.;
 const COVER_RATIO: f32 = 1.5;
-const COVER_RADIUS: f32 = 24.;
-const TITLE_SIZE: f32 = 15.;
-const CAPTION_SIZE: f32 = 13.;
+const COVER_RADIUS: f32 = 20.;
+const TITLE_SIZE: f32 = 13.;
+const CAPTION_SIZE: f32 = 12.;
 const LABEL_GAP: f32 = 3.;
-const COVER_GAP: f32 = 9.;
+const COVER_GAP: f32 = 10.;
+const NO_MATCH: &str = "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6M8 8l4 4M12 8l-4 4";
+const OFFLINE: &str = "M2 2L22 22M2 8Q3 7 5 6M9 5Q16 4 22 8M5 12Q7 10 9 10M14 10Q17 10 19 12M8 16Q10 14 13 15M12 20H12.1";
+const TV: &str = "M4 6H20Q22 6 22 8V19Q22 21 20 21H4Q2 21 2 19V8Q2 6 4 6ZM8 2L12 6L16 2";
+
+fn popover(t: &Theme) -> container::Style {
+    let p = Colors::of(t);
+    bg(if p.dark { p.sheet } else { p.card }.scale_alpha(0.98))
+        .border(iced::border::rounded(16).width(1).color(p.line))
+        .shadow(iced::Shadow {
+            color: Color::BLACK.scale_alpha(if p.dark { 0.26 } else { 0.12 }),
+            offset: iced::Vector::new(0., 8.),
+            blur_radius: 26.,
+        })
+}
+
+fn empty_state<'a>(
+    symbol: &str,
+    heading: &str,
+    description: &str,
+    cta: &str,
+    event: Msg,
+) -> Ui<'a> {
+    container(
+        column![
+            icon(symbol).width(24).height(24).style(|t, _| svg::Style {
+                color: Some(Colors::of(t).muted)
+            }),
+            text(heading.to_owned()).size(15).font(SEMIBOLD).center(),
+            note(description.to_owned())
+                .size(15)
+                .center()
+                .line_height(iced::Pixels(22.)),
+            space().height(2),
+            action(cta, Some(event), FIRE).padding([8, 16])
+        ]
+        .max_width(390)
+        .align_x(Center)
+        .spacing(12),
+    )
+    .center(Fill)
+    .padding(
+        iced::Padding::default()
+            .left(18)
+            .right(18)
+            .top(22)
+            .bottom(66),
+    )
+    .into()
+}
 
 impl App {
     pub(super) fn gallery(&self) -> Ui<'_> {
@@ -25,18 +73,111 @@ impl App {
         responsive(move |size| self.shelf(size)).into()
     }
 
+    pub(super) fn search_results(&self) -> Ui<'_> {
+        let lang = self.display.language;
+        let query = self.calendar_filter.trim();
+        let term = query.to_lowercase();
+        let mut shows = self
+            .library
+            .shows
+            .iter()
+            .filter(|s| {
+                !self.library.hidden.contains(&s.id) && s.name.to_lowercase().contains(&term)
+            })
+            .collect::<Vec<_>>();
+        shows.sort_by_cached_key(|s| {
+            let name = s.name.to_lowercase();
+            (name != term, !name.starts_with(&term), name)
+        });
+        let mut card = column![].spacing(8);
+        if shows.is_empty() {
+            let heading = if query.is_empty() {
+                "No shows yet".to_string()
+            } else {
+                format!(
+                    "No shows match “{}”",
+                    single_line(query, 185., 15., SEMIBOLD)
+                )
+            };
+            card = card.push(
+                container(empty_state(
+                    NO_MATCH,
+                    &heading,
+                    "Check the spelling, or look through what’s new.",
+                    "Open Discover",
+                    Msg::SearchDiscover(query.to_owned()),
+                ))
+                .height(244),
+            );
+        } else {
+            card = card.push(container(note("Shows").size(12)).padding([0, 8]));
+            let count = shows.len();
+            let mut list = column![].spacing(4);
+            let now = Utc::now();
+            for show in shows {
+                let cover: Ui = match self.cached_cover(show.id) {
+                    Some(handle) => image(handle)
+                        .width(32)
+                        .height(48)
+                        .border_radius(6)
+                        .content_fit(ContentFit::Cover)
+                        .into(),
+                    None => skeleton(32, 48, 6.),
+                };
+                let (seen, total) = self.aired_progress(show, now);
+                let description = if total == 0 {
+                    lang.label("No episodes yet").to_owned()
+                } else {
+                    lang.watched(seen, total)
+                };
+                let entry = row![
+                    cover,
+                    column![
+                        text(single_line(&show.name, 212., 14., SEMIBOLD))
+                            .font(SEMIBOLD)
+                            .size(14)
+                            .wrapping(text::Wrapping::None),
+                        note(description).size(12)
+                    ]
+                    .width(Fill)
+                    .spacing(3),
+                    icon("M4 12L9 17L20 6").width(14),
+                    note("Following").size(12)
+                ]
+                .spacing(7)
+                .align_y(Center);
+                list = list.push(
+                    button(entry)
+                        .width(Fill)
+                        .padding(8)
+                        .on_press(Msg::Select(show.id))
+                        .style(|t, state| button::Style {
+                            border: iced::border::rounded(9),
+                            ..paint(t, CLEAR, state)
+                        }),
+                );
+            }
+            let h = (count as f32 * 68. - 4.).min((self.window.height - 222.).clamp(112., 336.));
+            card = card
+                .push(scroll_area(list.padding(iced::Padding::default().right(10))).height(h))
+                .push(
+                    ghost("Open Discover", Msg::SearchDiscover(query.to_owned())).padding([6, 9]),
+                );
+        }
+        container(card).width(390).padding(12).style(popover).into()
+    }
     pub(super) fn genre_menu(&self, height: f32) -> Ui<'_> {
         let p = self.colors();
         let lang = self.display.language;
         let chosen = self.current_genre();
         let mut items = column![].spacing(2);
         let options = self.genre_options();
-        let menu_height = (12. + (options.len() + 1) as f32 * 36.).min(height.clamp(100., 358.));
+        let menu_height = (20. + (options.len() + 1) as f32 * 36.).min(height.clamp(100., 386.));
         for value in std::iter::once(None).chain(options.into_iter().map(Some)) {
             let selected = value == chosen;
             let mut label = row![
                 text(value.unwrap_or(lang.label("All genres")))
-                    .size(14)
+                    .size(13)
                     .width(Fill)
             ]
             .align_y(Center);
@@ -55,7 +196,7 @@ impl App {
                             ..Default::default()
                         }
                         .with_background(
-                            if selected || state == button::Status::Hovered {
+                            if state == button::Status::Hovered {
                                 p.line
                             } else {
                                 Color::TRANSPARENT
@@ -64,34 +205,70 @@ impl App {
                     }),
             );
         }
-        container(scroll_area(items).height(Fill))
-            .padding(6)
-            .width(208)
+        container(scroll_area(items.padding(iced::Padding::default().right(8))).height(Fill))
+            .padding(10)
+            .width(232)
             .height(menu_height)
-            .style(move |_| container::Style {
-                background: Some(p.card.into()),
-                border: iced::border::rounded(15).width(1).color(p.line),
-                shadow: iced::Shadow {
-                    color: Color::BLACK.scale_alpha(0.22),
-                    offset: iced::Vector::new(0., 8.),
-                    blur_radius: 24.,
-                },
-                ..Default::default()
-            })
+            .style(popover)
             .into()
     }
     fn shelf(&self, size: Size) -> Ui<'_> {
         let width = size.width;
         let lang = self.display.language;
         let discover = self.page == Page::Discover;
-        let (inset, columns, cover_width) =
-            gallery_geometry(width, lang, !discover && self.display.list);
+        let (inset, columns, cover_width, gutter) =
+            gallery_geometry(width, discover, !discover && self.display.list);
+        let top = if width < 980. {
+            10.
+        } else if discover {
+            20.
+        } else {
+            24.
+        };
+        if !discover && self.library.shows.is_empty() {
+            return empty_state(
+                TV,
+                "No shows yet",
+                "Follow a show in Discover and its new episodes appear on your calendar the day they air.",
+                "Browse Discover",
+                Msg::Go(Page::Discover),
+            );
+        }
+        if discover
+            && self.results.as_ref().is_none_or(Vec::is_empty)
+            && !self.pending
+            && !self.browse.loading
+            && let Some(error) = self.browse.page_error.as_ref().or(self.error.as_ref())
+        {
+            let retry = if self.browse.page_error.is_some() {
+                Msg::RetryFeed
+            } else if self.query.trim().is_empty() {
+                Msg::Go(Page::Discover)
+            } else {
+                Msg::Search
+            };
+            let offline = error.to_lowercase().contains("offline");
+            return empty_state(
+                OFFLINE,
+                if offline {
+                    "You’re offline"
+                } else {
+                    "Couldn’t load shows"
+                },
+                if offline {
+                    "Discover needs a connection. Your calendar and library still work from what was saved."
+                } else {
+                    error
+                },
+                lang.label("Retry"),
+                retry,
+            );
+        }
         let mut grid = Grid::new()
-            .columns(columns as usize)
+            .columns(columns)
             .height(iced::Shrink)
-            .spacing(GUTTER);
+            .spacing(gutter);
 
-        let mut empty = None;
         let mut more = false;
         // Adding a result also sets pending. Keep existing hits interactive and
         // never cover local library results or a completed empty/error state.
@@ -101,10 +278,10 @@ impl App {
             && self.error.is_none();
         if waiting {
             // Fill just the visible shelf. The same grid computes the final layout.
-            let rows = ((size.height - 8.) / (cover_width * COVER_RATIO + GUTTER + 48.))
+            let rows = ((size.height - 8.) / (cover_width * COVER_RATIO + gutter + 48.))
                 .ceil()
                 .clamp(1., 4.) as usize;
-            for i in 0..columns as usize * rows {
+            for i in 0..columns * rows {
                 grid = grid.push(loading_tile(cover_width, i));
             }
         } else if discover {
@@ -115,7 +292,33 @@ impl App {
                     .collect();
                 more = filtered.len() > self.browse.limit || self.browse.next.is_some();
                 if !self.pending && filtered.is_empty() && !more {
-                    empty = Some(lang.label("No matches. Try another title."));
+                    let genre = self.browse.genre.is_some();
+                    let (cta, event) = if genre {
+                        (lang.label("All genres"), Msg::Genre(None))
+                    } else if !self.query.is_empty() {
+                        ("Open Discover", Msg::Query(String::new()))
+                    } else {
+                        (lang.label("Retry"), Msg::Go(Page::Discover))
+                    };
+                    let heading = if self.query.trim().is_empty() {
+                        "No shows found".to_string()
+                    } else {
+                        format!(
+                            "No shows match “{}”",
+                            single_line(&self.query, 206., 15., SEMIBOLD)
+                        )
+                    };
+                    return empty_state(
+                        NO_MATCH,
+                        &heading,
+                        if genre {
+                            "Try a different genre or show all genres."
+                        } else {
+                            lang.label("No matches. Try another title.")
+                        },
+                        cta,
+                        event,
+                    );
                 }
                 for hit in filtered.into_iter().take(self.browse.limit) {
                     let saved = hit.saved_id(&self.library);
@@ -123,11 +326,15 @@ impl App {
                         (lang.label("In library").to_owned(), Some(Msg::Select(id)))
                     } else {
                         let details = hit.description();
-                        let first = details.split("  ·  ").next().unwrap_or_default();
-                        let caption = if first.is_empty() {
-                            lang.label("+  Add to library").to_owned()
-                        } else {
-                            format!("{}   ·   {first}", lang.label("+  Add"))
+                        let year = details
+                            .split("  ·  ")
+                            .find(|s| s.len() == 4 && s.bytes().all(|n| n.is_ascii_digit()));
+                        let genre = hit.genres.first().map(String::as_str);
+                        let caption = match (year, genre) {
+                            (Some(year), Some(genre)) => format!("{year}  ·  {genre}"),
+                            (Some(year), None) => year.to_owned(),
+                            (None, Some(genre)) => format!("{}  ·  {genre}", lang.label("+  Add")),
+                            _ => lang.label("+  Add to library").to_owned(),
                         };
                         (
                             caption,
@@ -172,7 +379,13 @@ impl App {
         } else {
             let shows = self.visible_shows();
             if shows.is_empty() && !self.genres.loading() {
-                empty = Some(lang.label("No shows match this filter."));
+                return empty_state(
+                    NO_MATCH,
+                    lang.label("No shows match this filter."),
+                    "Try a different title or clear your filters.",
+                    lang.label("Clear filter"),
+                    Msg::ClearFilters,
+                );
             }
             let now = Utc::now();
             more = shows.len() > self.poster_limit;
@@ -180,6 +393,8 @@ impl App {
                 let (watched, total) = self.aired_progress(show, now);
                 let caption = if total == 0 {
                     lang.label("No episodes yet").to_owned()
+                } else if watched == total && lang == Language::English {
+                    "All watched".into()
                 } else {
                     lang.watched(watched, total)
                 };
@@ -244,9 +459,11 @@ impl App {
             }
         }
 
-        let mut body = column![].width(Fill).spacing(18);
+        let mut body = column![].width(Fill).spacing(10);
         if discover && self.query.is_empty() && !self.library.hide_art {
-            let height = (width * 0.275).min(size.height * 0.48);
+            let height = ((width - 2. * inset) * 0.296)
+                .min(size.height * 0.49)
+                .clamp(154., 430.);
             if let Some(hit) = self
                 .results
                 .iter()
@@ -262,85 +479,111 @@ impl App {
                         image(handle.clone())
                             .width(Fill)
                             .height(height)
-                            .border_radius(24)
+                            .border_radius(COVER_RADIUS)
                             .content_fit(ContentFit::Cover)
                             .into()
                     } else {
-                        skeleton(Fill, height, 24.)
+                        skeleton(Fill, height, COVER_RADIUS)
                     };
-                let overlay = container(
-                    row![
-                        column![
-                            button(
-                                text(hit.name.clone())
-                                    .font(SEMIBOLD)
-                                    .size(24)
-                                    .color(Color::WHITE)
-                            )
-                            .padding(0)
-                            .style(button::text)
-                            .on_press_maybe((!self.pending).then_some(message.clone())),
-                            text(hit.description()).size(13).color(Color::WHITE)
-                        ]
-                        .spacing(5)
-                        .width(Fill),
-                        action(
-                            if saved.is_some() {
-                                "In library"
-                            } else {
-                                "Follow"
-                            },
-                            (!self.pending).then_some(message),
-                            FIRE
-                        )
-                    ]
-                    .align_y(Center),
+                let mut details = column![
+                    button(
+                        text(single_line(
+                            &hit.name,
+                            width - 2. * inset - 188.,
+                            16.,
+                            SEMIBOLD
+                        ))
+                        .font(SEMIBOLD)
+                        .size(16)
+                        .color(Color::WHITE)
+                    )
+                    .padding(0)
+                    .style(button::text)
+                    .on_press_maybe((!self.pending).then_some(message.clone()))
+                ]
+                .spacing(4)
+                .width(Fill);
+                let description = hit.description();
+                if !description.is_empty() {
+                    details = details.push(
+                        text(single_line(
+                            &description,
+                            width - 2. * inset - 188.,
+                            13.,
+                            BODY,
+                        ))
+                        .size(13)
+                        .color(Color::WHITE),
+                    );
+                }
+                let follow = button(
+                    text(if saved.is_some() {
+                        lang.label("In library")
+                    } else {
+                        "Follow"
+                    })
+                    .size(13)
+                    .font(SEMIBOLD),
                 )
-                .align_bottom(height)
-                .padding(24)
-                .width(Fill)
-                .style(|_| {
-                    container::Style::default()
-                        .background(
-                            iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                                .add_stop(0., Color::TRANSPARENT)
-                                .add_stop(1., Color::BLACK.scale_alpha(0.8)),
-                        )
-                        .border(iced::border::rounded(24))
-                });
-                body = body
-                    .push(stack![bg_image, overlay].height(height).width(Fill))
-                    .push(
-                        text(if self.metadata.trending {
-                            "Trending now"
+                .padding([8, 18])
+                .on_press_maybe((!self.pending).then_some(message))
+                .style(|_, state| {
+                    let highlight =
+                        matches!(state, button::Status::Pressed | button::Status::Hovered);
+                    button::Style {
+                        text_color: if highlight {
+                            Color::BLACK
                         } else {
-                            "New this week"
+                            Color::WHITE
+                        },
+                        border: iced::border::rounded(99)
+                            .width(1)
+                            .color(Color::WHITE.scale_alpha(0.22)),
+                        ..Default::default()
+                    }
+                    .with_background(if highlight {
+                        Color::WHITE
+                    } else {
+                        Color::BLACK.scale_alpha(0.56)
+                    })
+                });
+                let overlay = container(row![details, follow].align_y(Center).spacing(12))
+                    .align_bottom(height)
+                    .padding(if width < 760. { 16 } else { 24 })
+                    .width(Fill)
+                    .style(|_| {
+                        container::Style::default()
+                            .background(
+                                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                                    .add_stop(0., Color::TRANSPARENT)
+                                    .add_stop(0.45, Color::TRANSPARENT)
+                                    .add_stop(1., Color::BLACK.scale_alpha(0.83)),
+                            )
+                            .border(iced::border::rounded(COVER_RADIUS))
+                    });
+                body = body
+                    .push(
+                        container(stack![bg_image, overlay].height(height).width(Fill))
+                            .padding(iced::Padding::default().bottom(12)),
+                    )
+                    .push(
+                        text(if let Some(genre) = &self.browse.genre {
+                            format!("{}  ·  {genre}", lang.label("Discover"))
+                        } else if self.metadata.trending {
+                            "Trending now".to_owned()
+                        } else {
+                            "New this week".to_owned()
                         })
                         .font(SEMIBOLD)
-                        .size(16),
+                        .size(14),
                     );
             } else if waiting {
-                body = body.push(skeleton(Fill, height, 24.));
+                body = body.push(skeleton(Fill, height, COVER_RADIUS));
             }
         }
 
         if !discover && self.genres.loading() && self.browse.library_genre.is_some() {
             body = body.push(skeleton(Fill, 4, 2.));
-        }
-        if let Some(status) = empty {
-            body = body.push(note(status));
-            if discover && self.browse.genre.is_some() {
-                body = body.push(ghost(lang.label("All genres"), Msg::Genre(None)));
-            } else if !discover {
-                body = body.push(action(
-                    lang.label("Clear filter"),
-                    Some(Msg::ClearFilters),
-                    CONTROL,
-                ));
-            }
-        }
-        if discover && self.error.is_some() && !self.pending {
-            body = body.push(ghost(lang.label("Retry"), Msg::Go(Page::Discover)));
         }
         body = if waiting {
             body.push(container(grid).width(Fill).id("gallery-loading"))
@@ -354,8 +597,8 @@ impl App {
                     .spacing(12),
             );
         } else if discover && self.browse.loading && !waiting {
-            let mut next = row![].spacing(GUTTER);
-            for i in 0..columns as usize {
+            let mut next = row![].spacing(gutter);
+            for i in 0..columns {
                 next = next.push(loading_tile(cover_width, i));
             }
             body = body.push(next);
@@ -381,13 +624,13 @@ impl App {
         .height(Fill)
         .id("gallery");
 
-        let scroll: Ui<'_> = if !discover && self.library.shows.is_empty() {
-            empty_library(lang)
-        } else {
-            scroll.into()
-        };
         container(scroll)
-            .padding(iced::Padding::default().top(8).left(inset).right(inset))
+            .padding(
+                iced::Padding::default()
+                    .top(top)
+                    .left(inset)
+                    .right(inset - SCROLL_SPACE),
+            )
             .width(Fill)
             .height(Fill)
             .into()
@@ -399,27 +642,6 @@ impl App {
         }
         self.cached("poster", id).map(image::Handle::from_path)
     }
-}
-
-fn empty_library<'a>(lang: Language) -> Ui<'a> {
-    let choices = row![action(
-        lang.label("+  Add show"),
-        Some(Msg::Go(Page::Discover)),
-        FIRE
-    ),]
-    .spacing(10);
-    let introduction = column![
-        title("Your library is empty").size(26),
-        note(lang.label("Add a show or import your history in Settings.")),
-        choices,
-    ]
-    .spacing(18)
-    .align_x(Center);
-    container(introduction)
-        .center(Fill)
-        .padding(20)
-        .style(|t| bg(Colors::of(t).paper))
-        .into()
 }
 
 fn loading_tile<'a>(width: f32, index: usize) -> Ui<'a> {
@@ -471,13 +693,18 @@ fn tile<'a>(
             }
         }
     };
-    let short = single_line(name, width - 27., TITLE_SIZE, SEMIBOLD);
+    let reserve = if matches!(message, Some(Msg::Select(_))) {
+        28.
+    } else {
+        0.
+    };
+    let short = single_line(name, width - reserve, TITLE_SIZE, SEMIBOLD);
     let info = column![
         text(short.clone())
             .font(SEMIBOLD)
             .size(TITLE_SIZE)
             .wrapping(text::Wrapping::None),
-        text(caption)
+        text(single_line(&caption, width - reserve, CAPTION_SIZE, BODY))
             .size(CAPTION_SIZE)
             .style(|t| text::Style {
                 color: Some(Colors::of(t).muted)
@@ -516,7 +743,7 @@ fn tile<'a>(
 }
 
 pub(super) fn progress_ring(seen: usize, total: usize) -> Svg<'static> {
-    let fraction = seen as f32 / total.max(1) as f32;
+    let fraction = seen.min(total) as f32 / total.max(1) as f32;
     let arc = fraction * 62.832;
     let xml = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4"><circle cx="12" cy="12" r="10" opacity=".2"/><circle cx="12" cy="12" r="10" transform="rotate(-90 12 12)" stroke-dasharray="{arc} 63"/></svg>"#
@@ -529,22 +756,30 @@ pub(super) fn progress_ring(seen: usize, total: usize) -> Svg<'static> {
         })
 }
 
-fn gallery_geometry(width: f32, lang: Language, list: bool) -> (f32, f32, f32) {
-    let compact = width
-        < if lang == Language::English {
-            996.
-        } else {
-            1170.
-        };
-    let inset = if compact { 16. } else { 32. };
-    let available = (width - inset * 2. - SCROLL_SPACE).max(1.);
-    let columns = if list {
-        1.
+// Kite uses 176 × 264 library covers with 32 pt gutters and seven
+// smaller discovery covers at 1280 pt. Reserve the scrollbar inside the
+// outer margin so posters and the feature image share the same edges.
+fn gallery_geometry(width: f32, discover: bool, list: bool) -> (f32, usize, f32, f32) {
+    let compact = width < 980.;
+    let inset = if compact { 20. } else { 32. };
+    let available = (width - 2. * inset).max(1.);
+    let gutter = if list {
+        8.
+    } else if compact {
+        16.
+    } else if discover {
+        24.
     } else {
-        ((available + GUTTER) / 185.).floor().max(1.)
+        32.
     };
-    let cover_width = (available + GUTTER) / columns - GUTTER;
-    (inset, columns, cover_width)
+    let target = if discover { 152. } else { 176. };
+    let columns = if list {
+        1
+    } else {
+        ((available + gutter) / (target + gutter)).round().max(1.) as usize
+    };
+    let cover_width = (available + gutter) / columns as f32 - gutter;
+    (inset, columns, cover_width, gutter)
 }
 
 impl App {
@@ -670,13 +905,22 @@ impl App {
     }
     fn movie_grid(&self, size: Size) -> Ui<'_> {
         let charts = &self.charts;
-        let (inset, columns, width) = gallery_geometry(size.width, self.display.language, false);
+        let (inset, columns, width, gutter) = gallery_geometry(size.width, true, false);
         let mut grid = Grid::new()
-            .columns(columns as usize)
+            .columns(columns)
             .height(iced::Shrink)
-            .spacing(GUTTER);
+            .spacing(gutter);
         let mut body = column![].spacing(12);
         if let Some(error) = &charts.error {
+            if charts.latest().is_none() && !charts.loading {
+                return empty_state(
+                    OFFLINE,
+                    "Couldn’t load movies",
+                    error,
+                    self.display.language.label("Retry"),
+                    Msg::Chart(charts::Event::Load),
+                );
+            }
             body = body.push(note(error));
         }
         if let Some(week) = charts.latest() {
@@ -757,7 +1001,6 @@ impl App {
                             .padding(9),
                     );
                 }
-                let saved = false;
                 let watched = charts.is_watched(movie);
                 grid = grid.push(hover(
                     card,
@@ -765,7 +1008,7 @@ impl App {
                         "movie",
                         index as u64,
                         width * COVER_RATIO,
-                        saved,
+                        false,
                         watched,
                         [
                             None,
@@ -776,7 +1019,13 @@ impl App {
                 ));
             }
             if count == 0 {
-                body = body.push(note("No matching movies."));
+                return empty_state(
+                    NO_MATCH,
+                    "No matching movies.",
+                    "Try a different title or clear your search.",
+                    self.display.language.label("Clear filter"),
+                    Msg::Chart(charts::Event::Filter(String::new())),
+                );
             }
             body = body.push(grid);
             {
@@ -801,7 +1050,12 @@ impl App {
             )
             .height(Fill),
         )
-        .padding(iced::Padding::default().top(8).left(inset).right(inset))
+        .padding(
+            iced::Padding::default()
+                .top(16)
+                .left(inset)
+                .right(inset - SCROLL_SPACE),
+        )
         .width(Fill)
         .height(Fill)
         .into()
@@ -898,6 +1152,10 @@ mod tests {
                 app.display.language = lang;
                 for page in [Page::Library, Page::Discover] {
                     app.page = page;
+                    if page == Page::Library && selected.is_some() {
+                        // Selection now opens a dedicated page instead of a narrowed grid.
+                        continue;
+                    }
                     let mut sim = Simulator::with_size(Default::default(), app.window, app.view());
                     let field = sim
                         .find(Id::new(if page == Page::Discover {
@@ -928,6 +1186,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gallery_metrics_follow_the_desktop_reference() {
+        assert_eq!(gallery_geometry(1280., false, false), (32., 6, 176., 32.));
+        let (inset, n, cover, gap) = gallery_geometry(1280., true, false);
+        assert_eq!(n, 7);
+        assert_eq!(cover * n as f32 + gap * (n - 1) as f32 + 2. * inset, 1280.);
+        for width in [420., 820., 990., 1280., 1920., 2560.] {
+            for discover in [true, false] {
+                let (inset, n, cover, gap) = gallery_geometry(width, discover, false);
+                assert!(cover >= 120.);
+                assert!(
+                    (cover * n as f32 + gap * (n - 1) as f32 + 2. * inset - width).abs() < 0.01
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_states_offer_a_direct_way_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_store(Store::at(dir.path().into()));
+        app.page = Page::Library;
+        assert!(matches!(
+            select(&app, "Browse Discover"),
+            Msg::Go(Page::Discover)
+        ));
+        app.page = Page::Discover;
+        app.browse.page_error = Some("Offline".into());
+        crate::ui_tests::snapshot(&app, "discover-offline");
+        assert!(matches!(select(&app, "Retry"), Msg::RetryFeed));
+        app.browse.page_error = None;
+        app.results = Some(Vec::new());
+        app.query = "No result".into();
+        assert!(matches!(select(&app,"Open Discover"),Msg::Query(q) if q.is_empty()));
+    }
+
+    #[test]
+    fn search_popover_opens_saved_titles_and_keeps_unmatched_queries() {
+        let (_dir, mut app) = crate::ui_tests::fixture();
+        app.library.hide_art = true;
+        app.window = Size::new(980., 610.);
+        app.search_open = true;
+        app.calendar_filter = "north".into();
+        crate::ui_tests::snapshot(&app, "search-saved");
+        let mut results =
+            Simulator::with_size(Default::default(), app.window, app.search_results());
+        results.click("Northbound").unwrap();
+        assert!(results.into_messages().any(|m| matches!(m, Msg::Select(0))));
+        app.calendar_filter = "  No match  ".into();
+        crate::ui_tests::snapshot(&app, "search-no-match");
+        let mut results =
+            Simulator::with_size(Default::default(), app.window, app.search_results());
+        results.click("Open Discover").unwrap();
+        assert!(
+            results
+                .into_messages()
+                .any(|m| matches!(m,Msg::SearchDiscover(q) if q=="No match"))
+        );
     }
 
     #[test]

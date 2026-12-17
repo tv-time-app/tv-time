@@ -1,6 +1,6 @@
 //! Parse inert public result pages. Only known page structures may yield a
 //! result. Never execute embedded scripts, accept forms or follow mirror lists.
-use super::{Candidate, Engine, Input, Outcome, Url, transport};
+use super::{Candidate, Engine, Outcome, Url, metainfo::Identity, transport};
 use crate::indexer::words;
 use scraper::{ElementRef, Html, Selector};
 
@@ -156,19 +156,13 @@ impl Layout {
 }
 
 pub(crate) fn magnet_hash(s: &str) -> Option<String> {
+    identity(s).map(|id| id.key())
+}
+fn identity(s: &str) -> Option<Identity> {
     if s.len() > 8192 || !s.starts_with("magnet:?") {
         return None;
     }
-    let url = Url::parse(s).ok()?;
-    if url
-        .query_pairs()
-        .filter(|(k, v)| k == "xt" && v.to_ascii_lowercase().starts_with("urn:btih:"))
-        .count()
-        != 1
-    {
-        return None;
-    }
-    Input::Magnet(s.into()).hash().ok()
+    Identity::from_magnet(s).ok()
 }
 fn hash_token(value: &str) -> Option<&str> {
     value
@@ -193,7 +187,7 @@ fn links(engine: Engine, url: &Url, row: ElementRef<'_>) -> Outcome<(String, Str
                 candidate = target.into_owned();
             }
         }
-        if let Some(hash) = magnet_hash(&candidate) {
+        if let Some(hash) = identity(&candidate) {
             if previous.as_ref().is_some_and(|prev| prev != &hash) {
                 return Err("Ambiguous source result.".into());
             }

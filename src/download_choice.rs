@@ -345,10 +345,7 @@ impl Candidate {
         // A direct .torrent is verified against the selected hash. Do not
         // silently downgrade a mismatched file or ask a cache for a magnet.
         let private = self.hit.origin.is_none();
-        let input = self
-            .source
-            .resolve(&self.hit, !self.hit.torrent.is_empty())
-            .await?;
+        let input = self.source.resolve_download(&self.hit).await?;
         match input {
             Input::File(bytes) => Ok(if private {
                 Source::PrivateTorrent(bytes)
@@ -594,6 +591,7 @@ mod tests {
 
     fn metadata(name: &str, files: &[&str]) -> Meta {
         Meta {
+            v2: None,
             hash: [0; 20],
             name: name.into(),
             files: files

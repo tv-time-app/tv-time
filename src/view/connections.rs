@@ -138,112 +138,93 @@ impl App {
             return content.spacing(12).push(changes.spacing(12)).into();
         }
 
-        let mut trakt = column![];
+        let mut trakt = column![].spacing(10);
         if let Some(code) = &s.code {
             trakt = trakt
-                .push(heading("Connect Trakt"))
-                .push(note(format!("Enter this code at {}", s.verification)))
-                .push(
-                    row![
-                        title(code),
-                        space().width(Fill),
-                        control("Open Trakt", E::Activate, true, true)
-                    ]
-                    .align_y(Center),
-                );
+                .push(Self::setting_row(
+                    "Connect Trakt",
+                    format!("Enter this code at {}", s.verification),
+                    control("Open Trakt", E::Activate, true, true).padding([7, 14]),
+                ))
+                .push(title(code).size(24));
         } else if s.token.is_some() {
+            let status = s.last_sync.as_ref().map_or_else(
+                || "Connected".to_owned(),
+                |time| format!("Last upload   {time}"),
+            );
             trakt = trakt
-                .push(
-                    heading("Trakt").push(
-                        text("Connected")
-                            .font(SEMIBOLD)
-                            .size(14)
-                            .color(self.colors().lagoon),
-                    ),
-                )
-                .push(note(
-                    "Review watches and your collection before applying changes.",
+                .push(Self::setting_row(
+                    "Trakt",
+                    status,
+                    control("Disconnect", E::Disconnect, idle, false).padding([7, 14]),
                 ))
                 .push(
                     row![
-                        control("Review sync", E::Sync, idle, true),
-                        control("Review removals", E::SyncRemovals, idle, false),
-                        control("Disconnect", E::Disconnect, idle, false)
+                        control("Review sync", E::Sync, idle, true).padding([7, 14]),
+                        control("Review removals", E::SyncRemovals, idle, false).padding([7, 14]),
                     ]
-                    .spacing(10),
+                    .spacing(8),
                 );
-            if let Some(time) = &s.last_sync {
-                trakt = trakt.push(note(format!("Last upload   {time}")));
-            }
         } else {
-            trakt = trakt.push(heading("Trakt")).push(note(
-                "Sign in with your Trakt account to review watches and collection changes.",
+            let configured = !s.client_id.trim().is_empty();
+            trakt = trakt.push(Self::setting_row(
+                "Trakt",
+                "Review watches and collection changes.",
+                control("Connect Trakt", E::Device, idle && configured, configured)
+                    .padding([7, 14]),
             ));
             if s.client_id.trim() != include_str!("../../assets/trakt-client-id.txt").trim() {
                 trakt = trakt.push(
                     field("Public client ID", &s.client_id)
+                        .size(13)
+                        .padding([7, 10])
                         .on_input_maybe(idle.then_some(|v| msg(E::ClientId(v))))
-                        .on_submit_maybe((idle && !s.client_id.is_empty()).then(|| msg(E::Device))),
+                        .on_submit_maybe((idle && configured).then(|| msg(E::Device))),
                 );
             }
-            trakt = trakt.push(
-                row![
-                    control(
-                        "Connect Trakt",
-                        E::Device,
-                        idle && !s.client_id.is_empty(),
-                        !s.client_id.is_empty()
-                    ),
-                    control(
-                        "Use saved session",
-                        E::RecoverLogin,
-                        idle,
-                        s.client_id.is_empty()
-                    )
-                ]
-                .spacing(10),
-            );
+            trakt = trakt.push(Self::setting_row(
+                "Already signed in?",
+                "Restore this device’s saved credentials.",
+                control("Use saved session", E::RecoverLogin, idle, false).padding([7, 14]),
+            ));
         }
-
-        let files = column![
-            heading("Library backups"),
-            row![
-                text("Automatic copies").size(15),
-                space().width(Fill),
+        let mut files = column![
+            Self::setting_row(
+                "Back up automatically",
+                "Save a local copy while TV Time is open.",
                 pick_list(
                     backups::Frequency::ALL.as_slice(),
                     Some(self.backups.every),
                     Msg::BackupFrequency
                 )
-                .text_size(14)
-                .padding([9, 12])
+                .text_size(13)
+                .padding([6, 10])
                 .style(|t, _| menu_style(t))
-            ]
-            .align_y(Center),
-            note("Scheduled copies run while TV Time is open."),
-            text(&self.backups.status)
-                .color(self.colors().accent)
-                .size(14)
-                .height(if self.backups.status.is_empty() {
-                    iced::Length::Fixed(0.)
-                } else {
-                    iced::Shrink
-                }),
-            note("Import TV Time or legacy backups. Exports exclude credentials."),
-            row![
-                control("Import backup…", E::Import, idle, false),
-                control("Export…", E::Export, idle, false),
-                space().width(Fill),
-                ghost("Recovery folder", msg(E::OpenRecovery))
-            ]
-            .spacing(10)
-            .align_y(Center)
-        ];
+            ),
+            Self::setting_rule(),
+            Self::setting_row(
+                "Library and watch history",
+                "Exports exclude credentials.",
+                control("Export…", E::Export, idle, false).padding([7, 14])
+            ),
+            Self::setting_rule(),
+            Self::setting_row(
+                "Restore a backup",
+                "Review changes before importing.",
+                control("Import backup…", E::Import, idle, false).padding([7, 14])
+            ),
+            Self::setting_rule(),
+            ghost("Recovery folder", msg(E::OpenRecovery)).padding([6, 0]),
+        ]
+        .spacing(9);
+        if !self.backups.status.is_empty() {
+            files = files.push(note(&self.backups.status).size(13));
+        }
         content
-            .spacing(16)
-            .push(trakt.spacing(12))
-            .push(container(space().height(1).width(Fill)).style(|t| bg(Colors::of(t).line)))
-            .push(files.spacing(10))
+            .spacing(12)
+            .push(trakt)
+            .push(Self::setting_rule())
+            .push(files)
             .into()
     }
 
@@ -252,68 +233,76 @@ impl App {
         let ready = !s.job_pending;
         let cfg = &s.config;
         let compact = s.connected && !s.edit_client;
-        let mut top = heading(if compact {
-            "Connected client"
-        } else {
-            "Download client"
-        });
+        let mut fields = column![].spacing(9);
         if s.connected {
-            top = top
-                .push(
-                    text(cfg.kind.to_string())
-                        .size(14)
-                        .color(self.colors().lagoon)
-                        .font(SEMIBOLD),
-                )
-                .push(ghost(
-                    if compact { "Edit" } else { "Close" },
+            fields = fields.push(Self::setting_row(
+                "Connected client",
+                cfg.kind.to_string(),
+                ghost(
+                    if compact { "Edit" } else { "Close editor" },
                     msg(E::EditClient),
-                ));
+                )
+                .padding([6, 10]),
+            ));
+        } else if s.job_pending && s.jobs.is_empty() {
+            fields = fields.push(skeleton(122, 14, 7.));
         }
-        // A background queue poll also sets job_pending. Keep live rows and
-        // the connected status steady while that request is in flight.
-        if !s.connected && s.job_pending && s.jobs.is_empty() {
-            top = top.push(skeleton(122, 14, 7.));
-        }
-        let mut fields = column![top];
         if !compact {
-            fields = fields.push(
-                row![
+            let secret = match cfg.kind {
+                Kind::Qbit if cfg.user.is_empty() => "API key",
+                Kind::Aria => "RPC token",
+                _ => "Password",
+            };
+            fields = fields
+                .push(Self::setting_row(
+                    "Download client",
+                    "For transfers outside TV Time",
                     pick_list(Kind::ALL.as_slice(), Some(cfg.kind), |k| msg(E::Client(k)))
-                        .text_size(15)
-                        .padding([10, 14])
+                        .text_size(13)
+                        .padding([6, 10])
                         .style(|t, _| menu_style(t)),
-                    field("Server URL", &cfg.host).on_input(|v| msg(E::Host(v)))
-                ]
-                .spacing(10)
-                .align_y(Center),
-            );
-            let secret = field(
-                match cfg.kind {
-                    Kind::Qbit if cfg.user.is_empty() => "API key",
-                    Kind::Aria => "RPC token",
-                    _ => "Password",
-                },
-                &cfg.password,
-            )
-            .secure(true)
-            .on_input(|v| msg(E::Password(v)));
+                ))
+                .push(Self::setting_rule())
+                .push(Self::setting_row(
+                    "Address",
+                    "On this device or your network",
+                    field("Server URL", &cfg.host)
+                        .size(13)
+                        .width(200)
+                        .padding([7, 10])
+                        .on_input(|v| msg(E::Host(v))),
+                ))
+                .push(Self::setting_rule());
             if !matches!(cfg.kind, Kind::Aria | Kind::Deluge) {
-                fields = fields.push(
-                    row![
-                        field("Username", &cfg.user).on_input(|v| msg(E::User(v))),
-                        secret
-                    ]
-                    .spacing(10),
-                );
-                if cfg.kind == Kind::Qbit {
-                    fields = fields.push(note(
-                        "Leave the username blank to use a qBittorrent API key.",
-                    ));
-                }
-            } else {
-                fields = fields.push(secret);
+                fields = fields
+                    .push(Self::setting_row(
+                        "User name",
+                        if cfg.kind == Kind::Qbit {
+                            "Leave blank for an API key"
+                        } else {
+                            "Only if the client requires it"
+                        },
+                        field("Optional", &cfg.user)
+                            .size(13)
+                            .width(200)
+                            .padding([7, 10])
+                            .on_input(|v| msg(E::User(v))),
+                    ))
+                    .push(Self::setting_rule());
             }
+            fields = fields
+                .push(Self::setting_row(
+                    secret,
+                    "Save to the system credential store after connecting.",
+                    field("Optional", &cfg.password)
+                        .size(13)
+                        .width(200)
+                        .padding([7, 10])
+                        .secure(true)
+                        .on_input(|v| msg(E::Password(v)))
+                        .on_submit_maybe(ready.then(|| msg(E::Run(Command::List)))),
+                ))
+                .push(Self::setting_rule());
         }
 
         let mut actions = row![
@@ -328,24 +317,26 @@ impl App {
                 E::Run(Command::List),
                 ready,
                 !s.connected
-            ),
-            control("Save", E::SaveClient, ready && s.connected, false)
+            )
+            .padding([7, 14])
         ]
-        .spacing(10)
-        .align_y(Center);
-        if compact {
-            actions = actions.push(space().width(Fill)).push(note(&s.job_note));
-        } else {
-            actions = actions
-                .push(control("Load saved", E::RestoreClient, ready, false))
-                .push(space().width(Fill))
-                .push(control("Forget", E::ForgetClient, ready, false));
+        .align_y(Center)
+        .spacing(8);
+        if s.connected {
+            actions = actions.push(control("Save", E::SaveClient, ready, false).padding([7, 14]));
         }
-        fields = fields.push(actions);
+        if !compact {
+            actions = actions
+                .push(control("Load saved", E::RestoreClient, ready, false).padding([7, 14]))
+                .push(
+                    action("Forget", ready.then(|| msg(E::ForgetClient)), CLEAR).padding([7, 10]),
+                );
+        }
+        fields = fields.push(actions.wrap());
         if !s.job_error.is_empty() {
-            fields = fields.push(text(&s.job_error).color(self.colors().accent).size(14));
-        } else if !compact && !s.job_note.is_empty() {
-            fields = fields.push(note(&s.job_note));
+            fields = fields.push(text(&s.job_error).color(self.colors().accent).size(13));
+        } else if !s.job_note.is_empty() {
+            fields = fields.push(note(&s.job_note).size(13));
         }
         fields
     }

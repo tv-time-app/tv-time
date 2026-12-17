@@ -1105,3 +1105,56 @@ fn glass_week_preview_and_batch_undo() {
             .is_none()
     );
 }
+
+#[test]
+fn first_run_and_download_panel_work_without_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::with_store(Store::at(dir.path().into()));
+    let _ = app.first_run();
+    assert!(app.welcome.active);
+    app.results = Some(vec![
+        serde_json::from_str(r#"{"id":51,"name":"Tiny Harbor"}"#).unwrap(),
+    ]);
+    app.browse.loading = false;
+    app.pending = false;
+    app.window = Size::new(820., 590.);
+    click(&mut app, "Tiny Harbor");
+    snapshot(&app, "welcome-selection");
+    click(&mut app, "Follow 1 show");
+    let token = app.request;
+    let _ = app.update(Msg::Intro(view::Intro::Added(
+        token,
+        vec![Ok(Show {
+            id: 51,
+            name: "Tiny Harbor".into(),
+            episodes: vec![],
+        })],
+    )));
+    assert!(!app.welcome.active);
+    assert!(app.library.show(51).is_some());
+    click_icon(&mut app, "downloads-button");
+    assert!(app.downloads.popover);
+    snapshot(&app, "popover-downloads");
+    click(&mut app, "Open downloads");
+    assert_eq!(app.page, Page::Downloads);
+    assert!(!app.downloads.popover);
+    drop(app);
+    let mut again = App::with_store(Store::at(dir.path().into()));
+    let _ = again.first_run();
+    assert!(!again.welcome.active);
+}
+#[test]
+fn calendar_notices_preserve_saved_data() {
+    let (_dir, mut app) = fixture();
+    app.metadata.unavailable = true;
+    click_icon(&mut app, "dismiss-banner");
+    assert!(!app.metadata.unavailable);
+    app.banner = Some((1, 2));
+    click(&mut app, "Mark watched");
+    assert!(
+        app.library.show(1).unwrap().episodes[1]
+            .marks
+            .watched_at
+            .is_some()
+    );
+}

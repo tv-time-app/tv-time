@@ -70,6 +70,8 @@ pub struct Metadata {
     #[serde(skip)]
     pub refreshing: bool,
     #[serde(skip)]
+    pub unavailable: bool,
+    #[serde(skip)]
     pub status: String,
     #[serde(skip)]
     pub trending: bool,
@@ -227,6 +229,8 @@ impl App {
             return Task::none();
         }
         let now = Utc::now().timestamp();
+        self.metadata.unavailable =
+            !batch.is_empty() && batch.iter().all(|(_, result)| result.is_err());
         let mut changes = vec![];
         for (id, result) in batch {
             let Some(original) = self.library.show(id) else {

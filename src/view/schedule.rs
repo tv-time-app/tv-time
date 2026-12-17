@@ -32,9 +32,11 @@ fn listings<'a>(entries: &[(&'a Show, &'a Episode)], group: bool) -> Vec<Listing
     out
 }
 
+/// The row pitch, badge and overflow count share the same height budget.
+/// Compact windows retain the episode titles whenever another row fits.
 fn event_slots(height: f32, weeks: usize, error: bool) -> usize {
-    let cell = (height - 160. - if error { 56. } else { 0. }) / weeks as f32;
-    ((cell - 35.) / 23.).clamp(1., 14.) as usize
+    let cell = (height - 156. - if error { 56. } else { 0. }) / weeks as f32;
+    ((cell - 37.) / 25.).clamp(1., 14.) as usize
 }
 fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
     let fill = match state {
@@ -67,29 +69,26 @@ impl App {
         let code = ep.code();
         let heading = if checked { p.muted } else { p.ink };
         let mark = line.count == 1 && width >= 89.;
-        let available = width - 10. - if mark { 22. } else { 0. };
-        let size = if width >= 126. { 13. } else { 12. };
+        let available = width - 11. - if mark { 22. } else { 0. };
+        let size = if width >= 126. { 12.5 } else { 12. };
+        let weight = if checked { BODY } else { SEMIBOLD };
         let mut info = column![].width(Fill);
-        let count = format!("×{}", line.count);
         let suffix = if line.count > 1 {
-            &count
-        } else if self.display.codes
-            && measure(&show.name, size, SEMIBOLD) + code.len() as f32 * 6.75 + 8. <= available
-        {
-            &code
+            format!("×{}", line.count)
+        } else if self.display.codes && width >= 104. {
+            ep.number.map(|n| format!("E{n:02}")).unwrap_or_default()
         } else {
-            ""
+            String::new()
         };
-        let title_width = available
-            - if suffix.is_empty() {
-                0.
-            } else {
-                suffix.chars().count() as f32 * 6.75 + 5.
-            };
+        let title_width = if suffix.is_empty() {
+            available
+        } else {
+            available - suffix.chars().count() as f32 * 7. - 6.
+        };
         let mut headline = row![
-            text(single_line(&show.name, title_width, size, SEMIBOLD))
+            text(single_line(&show.name, title_width, size, weight))
                 .width(Fill)
-                .font(SEMIBOLD)
+                .font(weight)
                 .size(size)
                 .height(17)
                 .align_y(Center)
@@ -100,7 +99,7 @@ impl App {
         .align_y(Center)
         .spacing(4);
         if !suffix.is_empty() {
-            headline = headline.push(text(suffix.to_owned()).font(MONO).size(10.5).color(p.muted));
+            headline = headline.push(text(suffix).font(MONO).size(11).color(p.muted));
         }
         info = info.push(headline);
         let ep_title = self
@@ -112,7 +111,7 @@ impl App {
 
         let body = button(info)
             .width(Fill)
-            .padding([2, 5])
+            .padding([2, 6])
             .clip(true)
             .on_press(if line.count > 1 {
                 Msg::Pick(date)
@@ -140,15 +139,15 @@ impl App {
                 "M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12"
             };
             let glyph = icon(path)
-                .width(14)
-                .height(14)
+                .width(17)
+                .height(17)
                 .style(move |_, state| svg::Style {
                     color: Some(if state == svg::Status::Hovered {
                         p.ink
                     } else if checked || complete {
                         p.lagoon
                     } else {
-                        p.muted.scale_alpha(0.6)
+                        p.muted.scale_alpha(0.86)
                     }),
                 });
             let btn = button(container(glyph).center(22))
@@ -179,21 +178,22 @@ impl App {
         let p = self.colors();
         let origin = tv_time_core::calendar_origin(self.start, self.library.monday_first);
         let days = self.filtered_days::<42>(origin);
-        let wide = self.window.width - 40. - if self.has_drawer() { INSPECTOR } else { 0. };
+        let wide = self.window.width
+            - 40.
+            - if self.has_drawer() && self.day.is_none() {
+                INSPECTOR
+            } else {
+                0.
+            };
         let cell_width = (wide - 6.) / 7. - 8.;
         let narrow = wide < 570.;
         let compact = self.window.height < 710. || narrow;
         let mut labels = row![].spacing(1);
         for i in 0..7 {
             let date = origin + Days::new(i);
-            let day = container(
-                text(lang.weekday(date))
-                    .size(13)
-                    .font(SEMIBOLD)
-                    .color(p.muted),
-            )
-            .width(Fill)
-            .padding([7, 7]);
+            let day = container(text(lang.weekday(date)).size(12).font(BODY).color(p.muted))
+                .width(Fill)
+                .padding([4, 9]);
             labels = labels.push(day.align_x(iced::Alignment::End));
         }
         let mut month = column![labels].height(Fill).width(Fill);
@@ -219,7 +219,7 @@ impl App {
                 let badge_size = if compact { 24 } else { 28 };
                 let number = text(date.day().to_string())
                     .font(SEMIBOLD)
-                    .size(if compact { 16 } else { 17 })
+                    .size(if compact { 14 } else { 15 })
                     .color(if today {
                         p.paper
                     } else if adjacent {
@@ -245,7 +245,7 @@ impl App {
                         }
                         style
                     });
-                let date_label = container(badge).align_right(Fill).padding([3, 5]);
+                let date_label = container(badge).align_right(Fill).padding([4, 6]);
                 // Empty space stays clickable without painting a week-long
                 // slab of hover color. Only the actual controls respond visually.
                 let hit = button(space().width(Fill).height(Fill))
@@ -253,7 +253,7 @@ impl App {
                     .on_press(Msg::Pick(date))
                     .style(|_, _| button::Style::default());
                 let mut cell = stack![hit, date_label].height(Fill).width(Fill).clip(true);
-                let max = if compact { 1 } else { slots };
+                let max = slots;
                 let visible = if narrow {
                     0
                 } else if lines.len() > max {
@@ -261,7 +261,7 @@ impl App {
                 } else {
                     max
                 };
-                let mut list = column![].spacing(1).padding([2, 3]).width(Fill);
+                let mut list = column![].spacing(3).padding([1, 4]).width(Fill);
                 for line in lines.iter().take(visible) {
                     list = list.push(self.listing(line, date, cell_width))
                 }
@@ -291,9 +291,9 @@ impl App {
                 if !lines.is_empty() {
                     cell = cell.push(
                         container(list).padding(iced::Padding::default().top(if compact {
-                            26.
-                        } else {
                             31.
+                        } else {
+                            35.
                         })),
                     )
                 }
@@ -303,7 +303,13 @@ impl App {
                             .style(move |_| bg(Color::TRANSPARENT)),
                     );
                 }
-                week = week.push(cell);
+                week = week.push(container(cell).width(Fill).height(Fill).style(move |_| {
+                    if today {
+                        bg(p.ink.scale_alpha(if p.dark { 0.038 } else { 0.03 }))
+                    } else {
+                        container::Style::default()
+                    }
+                }));
             }
             month = month
                 .push(container(space().height(1).width(Fill)).style(move |_| bg(p.line)))
@@ -327,6 +333,31 @@ mod tests {
         assert_eq!(event_slots(590., 6, true), 1);
         assert!(event_slots(860., 6, false) >= 3);
         assert_eq!(truncate("きょうは晴れ", 4), "きょう…");
+    }
+
+    #[test]
+    fn day_popover_keeps_month_and_week_at_the_same_width() {
+        let (_dir, mut app) = crate::ui_tests::fixture();
+        app.window = Size::new(1280., 860.);
+        let geometry = |app: &App| {
+            let mut month = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                app.window,
+                app.calendar(),
+            );
+            let mut week = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                app.window,
+                app.week_board(),
+            );
+            (
+                month.find("Northbound").unwrap().visible_bounds().unwrap(),
+                week.find("Northbound").unwrap().visible_bounds().unwrap(),
+            )
+        };
+        let before = geometry(&app);
+        app.day = Some(app.today);
+        assert_eq!(geometry(&app), before);
     }
 
     #[test]

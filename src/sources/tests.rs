@@ -376,3 +376,70 @@ async fn pasted_magnets_reject_ambiguous_handoffs_before_network() {
         assert!(magnet_file(input).await.is_err());
     }
 }
+
+#[test]
+fn pure_v2_magnets_keep_the_full_sha256_digest_and_hybrids_check_both_hashes() {
+    let sha256 = "a5".repeat(32);
+    let sha1 = hash();
+    let v2 = format!("magnet:?xt=urn:btmh:1220{sha256}");
+    assert_eq!(magnet_hash(&v2), Some(sha256.clone()));
+    assert_eq!(Input::Magnet(v2.clone()).hash().unwrap(), sha256);
+    assert!(magnet_hash(&format!("{v2}&xt=urn:btmh:1220{sha256}")).is_none());
+    assert!(magnet_hash(&format!("magnet:?xt=urn:btmh:1220{sha1}")).is_none());
+    let hybrid = format!("{v2}&xt=urn:btih:{sha1}");
+    assert_eq!(magnet_hash(&hybrid), Some(sha1));
+    assert!(check_listing(&Input::File(INFO.to_vec()), &hybrid).is_err());
+}
+
+#[tokio::test]
+async fn v2_magnets_never_use_public_v1_metadata_cache() {
+    let uri = format!("magnet:?xt=urn:btmh:1220{}", "3c".repeat(32));
+    assert!(magnet_file(&uri).await.unwrap_err().contains("v2"));
+    let hit = Candidate {
+        origin: Some(Nyaa),
+        magnet: uri,
+        ..Default::default()
+    };
+    let script = Script::default();
+    assert!(
+        resolve_with(&hit, true, &script)
+            .await
+            .unwrap_err()
+            .contains("v2")
+    );
+    script.done();
+}
+
+#[tokio::test]
+async fn v2_direct_file_resolution_is_verified_against_full_magnet_digest() {
+    use sha2::{Digest, Sha256};
+    let mut info = b"d9:file treed7:Bay.mkvd0:d6:lengthi1e11:pieces root32:".to_vec();
+    info.extend_from_slice(&Sha256::digest(b"x"));
+    info.extend_from_slice(b"eee12:meta versioni2e4:name7:Bay.mkv12:piece lengthi16384ee");
+    let digest = format!("{:x}", Sha256::digest(&info));
+    let bytes = [b"d4:info".as_slice(), &info, b"12:piece layersdee"].concat();
+    let uri = format!("magnet:?xt=urn:btmh:1220{digest}");
+    let parsed = tv_time_engine::meta::parse(&bytes).unwrap();
+    assert_eq!(parsed.files[0].length, 1);
+    assert_eq!(Input::File(bytes.clone()).hash().unwrap(), digest);
+    let mut hit = Candidate {
+        origin: Some(Nyaa),
+        magnet: uri,
+        torrent: "https://nyaa.si/download/17.torrent".into(),
+        ..Default::default()
+    };
+    let script = Script::default();
+    script.torrent(&hit.torrent, &bytes);
+    let input = resolve_with(&hit, true, &script).await.unwrap();
+    assert!(matches!(input, Input::File(_)));
+    assert_eq!(input.hash().unwrap(), digest);
+    // Same truncated routing key, different remaining digest.
+    hit.magnet = format!(
+        "magnet:?xt=urn:btmh:1220{}{}",
+        &digest[..40],
+        "ee".repeat(12)
+    );
+    script.torrent(&hit.torrent, &bytes);
+    assert!(resolve_with(&hit, true, &script).await.is_err());
+    script.done();
+}

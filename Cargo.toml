@@ -9,13 +9,13 @@ serde_json = "1"
 
 [package]
 name = "tv-time"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
-tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="247be18121c05b913699923ebb70e45f63709a79"}
+tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="527267fd39847237d62d2613ccb842df596ec4ff"}
 ttf-parser = "0.25"
 unicode-segmentation = "1"
 tv-time-core = { path = "core" }
@@ -26,7 +26,7 @@ iced = { version = "0.14", features = ["advanced","tokio","image-without-codecs"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
 directories = "6"
 tempfile = "3"
-open = "5"
+open = { version="5", features=["shellexecute-on-windows"] }
 keyring = "4.1"
 rfd = "0.17"
 sha1 = "0.10"
@@ -40,13 +40,13 @@ quick-xml = "0.39"
 data-encoding = "2"
 url = "2"
 image = {version="0.25", default-features=false, features=["jpeg","png","webp"]}
-tokio = {version="1", features=["sync","rt","time"]}
+tokio = {version="1", features=["sync","rt","time","net","io-util","macros"]}
 
 [profile.dev]
 debug = 0
 
 [dev-dependencies]
-tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="247be18121c05b913699923ebb70e45f63709a79",features=["loopback-tests"]}
+tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="527267fd39847237d62d2613ccb842df596ec4ff",features=["loopback-tests"]}
 wiremock = "0.6"
 iced_test = "0.14"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

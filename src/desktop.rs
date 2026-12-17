@@ -360,6 +360,20 @@ impl App {
                 self.save_desktop();
                 let now = Utc::now();
                 let since = std::mem::replace(&mut self.desktop.alert_since, now);
+                self.banner = None;
+                if self.desktop.prefs.episodes && self.page == crate::Page::Schedule {
+                    let start = since.max(now - chrono::Duration::minutes(5));
+                    self.banner = self
+                        .library
+                        .days::<2, _>(start.date_naive(), &Utc)
+                        .into_iter()
+                        .flatten()
+                        .find(|(_, ep)| {
+                            ep.marks.watched_at.is_none()
+                                && ep.airs.is_some_and(|at| at > start && at <= now)
+                        })
+                        .map(|(show, ep)| (show.id, ep.id));
+                }
                 if self.desktop.prefs.episodes
                     && let Some(message) = alerts::airing(&self.library, since, now)
                 {
@@ -534,70 +548,76 @@ impl App {
                 })
         };
         let shown = (d.scale * 100.).round() as u32;
-        let zoom = row![
-            text("Zoom").size(15),
-            space().width(Fill),
-            control("−".into(), Event::Zoom(-1)),
-            control(format!("{shown}%"), Event::Zoom(0)),
-            control("+".into(), Event::Zoom(1))
-        ]
-        .spacing(6)
-        .align_y(Center);
-        let mut panel = column![zoom].spacing(14).width(Fill);
-        if d.prefs.zoom() > d.scale + 0.005 {
-            panel = panel.push(
-                text(format!(
-                    "Enlarge the window to reach {}%.",
-                    (d.prefs.zoom() * 100.).round()
-                ))
-                .size(13)
-                .color(p.muted),
-            );
-        }
-        panel = panel
-            .push(
-                toggler(d.prefs.episodes)
-                    .label("Notify when episodes air")
-                    .text_size(15)
-                    .on_toggle(|v| msg(Event::Episodes(v))),
+        let toggle = |name: &str, hint: &str, on, event: fn(bool) -> Event| {
+            Self::setting_row(
+                name,
+                hint,
+                toggler(on).size(20).on_toggle(move |v| msg(event(v))),
             )
-            .push(
-                toggler(d.prefs.transfers)
-                    .label("Notify when downloads finish")
-                    .text_size(15)
-                    .on_toggle(|v| msg(Event::Transfers(v))),
-            );
+        };
+        let mut panel = column![
+            toggle(
+                "Notify when episodes air",
+                "New episodes in your library",
+                d.prefs.episodes,
+                Event::Episodes
+            ),
+            Self::setting_rule(),
+            toggle(
+                "Notify when downloads finish",
+                "Verified files and linked transfers",
+                d.prefs.transfers,
+                Event::Transfers
+            ),
+        ]
+        .spacing(8)
+        .width(Fill);
         if !d.alert_status.is_empty() {
             panel = panel.push(text(&d.alert_status).size(13).color(p.muted));
         }
         let close_label = "Minimize on close";
         #[cfg(target_os = "macos")]
         let close_label = {
-            panel = panel.push(
-                toggler(d.prefs.menu_bar)
-                    .label("Show in menu bar")
-                    .text_size(15)
-                    .on_toggle(|v| msg(Event::MenuBar(v))),
-            );
+            panel = panel.push(Self::setting_rule()).push(toggle(
+                "Show in menu bar",
+                "Access TV Time from the menu bar",
+                d.prefs.menu_bar,
+                Event::MenuBar,
+            ));
             if d.tray.is_some() {
                 "Hide on close"
             } else {
                 close_label
             }
         };
-        panel = panel.push(
-            toggler(d.prefs.minimize)
-                .label(close_label)
-                .text_size(15)
-                .on_toggle(|v| msg(Event::Minimize(v))),
-        );
-        if d.prefs.minimize {
-            panel = panel.push(
-                text("TV Time keeps running until you quit.")
-                    .size(13)
-                    .color(p.muted),
-            );
-        }
+        let hint = if d.prefs.zoom() > d.scale + 0.005 {
+            format!(
+                "Enlarge the window to reach {}%.",
+                (d.prefs.zoom() * 100.).round()
+            )
+        } else {
+            "Select the percentage to reset.".into()
+        };
+        panel = panel
+            .push(Self::setting_rule())
+            .push(toggle(
+                close_label,
+                "Keep downloading until you quit",
+                d.prefs.minimize,
+                Event::Minimize,
+            ))
+            .push(Self::setting_rule())
+            .push(Self::setting_row(
+                "Zoom",
+                hint,
+                row![
+                    control("−".into(), Event::Zoom(-1)),
+                    control(format!("{shown}%"), Event::Zoom(0)),
+                    control("+".into(), Event::Zoom(1))
+                ]
+                .spacing(5)
+                .align_y(Center),
+            ));
         if d.prefs.minimize {
             panel = panel.push(control("Quit TV Time".into(), Event::Quit));
         }

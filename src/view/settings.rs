@@ -12,11 +12,38 @@ pub enum Section {
     Downloads,
     About,
 }
+/// Keep captions and optional explanations together while the trailing
+/// control always stays aligned with the right edge of the sheet.
 impl App {
+    pub(crate) fn setting_row<'a>(
+        label: impl Into<String>,
+        detail: impl Into<String>,
+        control: impl Into<Ui<'a>>,
+    ) -> Ui<'a> {
+        let detail = detail.into();
+        let mut caption = column![text(label.into()).size(13).shaping(text::Shaping::Auto)]
+            .spacing(3)
+            .width(Fill);
+        if !detail.is_empty() {
+            caption = caption.push(note(detail).size(12).shaping(text::Shaping::Auto));
+        }
+        row![caption, control.into()]
+            .align_y(Center)
+            .width(Fill)
+            .spacing(14)
+            .into()
+    }
+
+    pub(crate) fn setting_rule<'a>() -> Ui<'a> {
+        container(space().height(1).width(Fill))
+            .style(|t| bg(Colors::of(t).line))
+            .into()
+    }
+
     pub(super) fn preferences(&self, page: Section) -> Ui<'_> {
         let lang = self.display.language;
         let p = self.colors();
-        let mut body = column![].width(Fill).spacing(16);
+        let mut body = column![].width(Fill).spacing(12);
         let sections = [
             (
                 Section::Home,
@@ -59,9 +86,9 @@ impl App {
                 heading = label;
             }
             let label = row![
-                icon(path).width(17).height(17),
+                icon(path).width(16).height(16),
                 text(label)
-                    .size(14)
+                    .size(13)
                     .font(if active { SEMIBOLD } else { BODY })
                     .shaping(text::Shaping::Auto)
                     .width(Fill)
@@ -71,7 +98,7 @@ impl App {
             rail = rail.push(
                 button(label)
                     .width(Fill)
-                    .padding([8, 10])
+                    .padding([7, 10])
                     .on_press(Msg::Setting(section))
                     .style(move |_, state| {
                         let alpha = match state {
@@ -91,133 +118,82 @@ impl App {
         }
         let header = row![
             title(heading).size(23).width(Fill),
-            ghost(lang.label("Close"), Msg::DismissSettings).padding([10, 8])
+            ghost(lang.label("Close"), Msg::DismissSettings).padding([6, 8])
         ]
         .align_y(Center);
-        let line = || container(space().height(1).width(Fill)).style(move |_| bg(p.line));
+        let toggle = |name, value, event: fn(bool) -> Msg| {
+            Self::setting_row(
+                lang.label(name),
+                "",
+                toggler(value).size(20).on_toggle(event),
+            )
+        };
         match page {
             Section::Home => {
-                let mut modes = row![].spacing(3);
+                let mut modes = row![].spacing(2);
                 for (mode, name) in [
                     (Appearance::Light, "Light"),
                     (Appearance::Dark, "Dark"),
                     (Appearance::System, "System"),
                 ] {
-                    let selected = self.display.appearance == mode;
                     modes = modes.push(
-                        button(
-                            container(text(lang.label(name)).size(14).font(SEMIBOLD))
-                                .center_x(Fill)
-                                .center_y(32),
+                        glass::segment(
+                            lang.label(name),
+                            self.display.appearance == mode,
+                            Msg::Display(Change::Theme(mode)),
                         )
-                        .on_press(Msg::Display(Change::Theme(mode)))
-                        .width(Fill)
-                        .padding(0)
-                        .style(move |_, state| {
-                            let base = if selected {
-                                p.ink.scale_alpha(0.14)
-                            } else if state == button::Status::Hovered {
-                                p.line
-                            } else {
-                                Color::TRANSPARENT
-                            };
-                            button::Style {
-                                text_color: p.ink,
-                                border: iced::border::rounded(99),
-                                ..Default::default()
-                            }
-                            .with_background(base)
-                        }),
+                        .width(Fill),
                     );
                 }
-                let modes = container(modes).padding(3).style(glass::surface);
-                let modes = row![
-                    note("Theme"),
-                    space().width(Fill),
-                    container(modes).width(276)
-                ]
-                .align_y(Center);
-                let language = row![
-                    text(lang.label("Interface language")).size(15).width(Fill),
-                    pick_list(Language::ALL, Some(lang), |v| Msg::Display(
-                        Change::Language(v)
+                body = body
+                    .push(Self::setting_row(
+                        lang.label("Theme"),
+                        "",
+                        container(modes).padding(3).width(274).style(glass::surface),
                     ))
-                    .text_shaping(text::Shaping::Advanced)
-                    .padding([8, 12])
-                    .style(|t, _| menu_style(t))
-                ]
-                .align_y(Center)
-                .padding([0, 6]);
-                body = body.push(modes).push(language).push(line()).push(
-                    row![
-                        text(lang.label("Show artwork")).size(14).width(Fill),
-                        toggler(!self.library.hide_art).on_toggle(Msg::ArtworkEnabled)
-                    ]
-                    .align_y(Center),
-                );
+                    .push(Self::setting_row(
+                        lang.label("Interface language"),
+                        "",
+                        pick_list(Language::ALL, Some(lang), |v| {
+                            Msg::Display(Change::Language(v))
+                        })
+                        .text_shaping(text::Shaping::Advanced)
+                        .text_size(13)
+                        .padding([6, 10])
+                        .style(|t, _| menu_style(t)),
+                    ))
+                    .push(Self::setting_rule())
+                    .push(toggle(
+                        "Show artwork",
+                        !self.library.hide_art,
+                        Msg::ArtworkEnabled,
+                    ));
                 if !self.library.hide_art {
-                    body = body.push(
-                        row![
-                            text(lang.label("Artwork intensity")).size(14).width(Fill),
-                            slider(0..=55, self.display.intensity, |v| Msg::Display(
-                                Change::Intensity(v)
-                            ))
-                            .width(240)
-                        ]
-                        .align_y(Center),
-                    );
+                    body = body.push(Self::setting_row(
+                        lang.label("Artwork intensity"),
+                        "",
+                        slider(0..=55, self.display.intensity, |v| {
+                            Msg::Display(Change::Intensity(v))
+                        })
+                        .width(240),
+                    ));
                     if self.display.intensity > 0 {
-                        body = body.push(
-                            row![
-                                text(lang.label("Rotate artwork")).size(14).width(Fill),
-                                toggler(self.display.rotate)
-                                    .on_toggle(|v| Msg::Display(Change::Rotate(v)))
-                            ]
-                            .align_y(Center),
-                        );
+                        body = body.push(toggle("Rotate artwork", self.display.rotate, |v| {
+                            Msg::Display(Change::Rotate(v))
+                        }));
                     }
                 }
             }
             Section::Calendar => {
-                body = body
-                    .push(
-                        toggler(self.library.monday_first)
-                            .label(lang.label("Start weeks on Monday"))
-                            .text_size(15)
-                            .on_toggle(Msg::Monday),
-                    )
-                    .push(
-                        toggler(self.library.specials)
-                            .label(lang.label("Show specials"))
-                            .text_size(15)
-                            .on_toggle(Msg::Specials),
-                    )
-                    .push(
-                        toggler(self.display.codes)
-                            .label(lang.label("Show episode numbers"))
-                            .text_size(15)
-                            .on_toggle(|v| Msg::Display(Change::Codes(v))),
-                    )
-                    .push(
-                        toggler(self.display.group)
-                            .label(lang.label("Group same-day episodes"))
-                            .text_size(15)
-                            .on_toggle(|v| Msg::Display(Change::Group(v))),
-                    )
-                    .push(
-                        toggler(self.display.show_downloads)
-                            .label(lang.label("Highlight downloads"))
-                            .text_size(15)
-                            .on_toggle(|v| Msg::Display(Change::Downloads(v))),
-                    )
-                    .push(note(lang.label(
-                        "Dates and times follow this device. Arrow keys move through the calendar.",
-                    )))
-                    .push(action(
-                        lang.label("Unwatched this month"),
-                        Some(Msg::Backlog),
-                        CONTROL,
-                    ));
+                body=body
+                    .push(toggle("Start weeks on Monday",self.library.monday_first,Msg::Monday))
+                    .push(toggle("Show specials",self.library.specials,Msg::Specials))
+                    .push(toggle("Show episode numbers",self.display.codes,|v|Msg::Display(Change::Codes(v))))
+                    .push(toggle("Group same-day episodes",self.display.group,|v|Msg::Display(Change::Group(v))))
+                    .push(toggle("Highlight downloads",self.display.show_downloads,|v|Msg::Display(Change::Downloads(v))))
+                    .push(Self::setting_rule())
+                    .push(note(lang.label("Dates and times follow this device. Arrow keys move through the calendar.")).size(12))
+                    .push(action(lang.label("Unwatched this month"),Some(Msg::Backlog),CONTROL).padding([7,14]));
             }
             Section::About => body = body.push(self.about_settings()),
             Section::Desktop => body = body.push(self.desktop_settings()),
@@ -246,87 +222,97 @@ impl App {
                     |order| Msg::Display(Change::Sort(order.0)),
                 )
                 .text_shaping(text::Shaping::Advanced)
-                .text_size(14)
-                .padding([9, 12])
+                .text_size(13)
+                .padding([6, 10])
                 .style(|t, _| menu_style(t));
-                body = body
-                    .push(
-                        row![text(lang.label("Sort by")).width(Fill).size(15), order]
-                            .align_y(Center),
+                let layout = container(row![
+                    glass::segment(
+                        lang.label("Posters"),
+                        !self.display.list,
+                        Msg::Display(Change::List(false))
+                    ),
+                    glass::segment(
+                        lang.label("List"),
+                        self.display.list,
+                        Msg::Display(Change::List(true))
                     )
-                    .push(
-                        row![
-                            action(
-                                lang.label("Posters"),
-                                Some(Msg::Display(Change::List(false))),
-                                if self.display.list { CONTROL } else { FIRE }
-                            )
-                            .width(Fill),
-                            action(
-                                lang.label("List"),
-                                Some(Msg::Display(Change::List(true))),
-                                if self.display.list { FIRE } else { CONTROL }
-                            )
-                            .width(Fill)
-                        ]
-                        .spacing(6),
-                    )
-                    .push(line());
-
+                ])
+                .padding(3)
+                .style(glass::surface);
                 let pairing = lang.label("Watching marks an episode downloaded. Clearing its download also clears its watched status.");
                 let translations=lang.label("Translated descriptions use Trakt when available. Original titles remain searchable.");
                 body = body
+                    .spacing(9)
+                    .push(Self::setting_row(lang.label("Library"), "", layout))
+                    .push(Self::setting_row(lang.label("Sort by"), "", order))
+                    .push(Self::setting_rule())
+                    .push(Self::setting_row(
+                        lang.label("Link watches and downloads"),
+                        pairing,
+                        toggler(self.library.paired).size(20).on_toggle(Msg::Pair),
+                    ))
+                    .push(Self::setting_rule())
+                    .push(toggle("Refresh every 12 hours", m.auto, |v| {
+                        metadata_msg(M::Auto(v))
+                    }))
+                    .push(Self::setting_row(
+                        lang.label("Show language"),
+                        translations,
+                        pick_list(metadata::Language::ALL.as_slice(), Some(m.language), |l| {
+                            metadata_msg(M::Language(l))
+                        })
+                        .text_size(13)
+                        .padding([6, 10])
+                        .style(|t, _| menu_style(t)),
+                    ))
                     .push(
-                        toggler(self.library.paired)
-                            .label(lang.label("Link watches and downloads"))
-                            .text_size(15)
-                            .on_toggle(Msg::Pair),
-                    )
-                    .push(note(pairing))
-                    .push(line())
-                    .push(
-                        toggler(m.auto)
-                            .label(lang.label("Refresh every 12 hours"))
-                            .text_size(15)
-                            .on_toggle(|v| metadata_msg(M::Auto(v))),
-                    )
-                    .push(action(
-                        if m.refreshing {
-                            lang.label("Cancel refresh")
-                        } else {
-                            lang.label("Refresh library")
-                        },
-                        Some(metadata_msg(M::RefreshAll)),
-                        CONTROL,
-                    ));
+                        row![
+                            action(
+                                if m.refreshing {
+                                    lang.label("Cancel refresh")
+                                } else {
+                                    lang.label("Refresh library")
+                                },
+                                Some(metadata_msg(M::RefreshAll)),
+                                CONTROL
+                            )
+                            .padding([7, 14]),
+                            space().width(Fill),
+                            ghost("TVmaze  ·  CC BY-SA", Msg::Credit).padding([7, 6])
+                        ]
+                        .align_y(Center),
+                    );
                 if m.refreshing {
                     body = body.push(skeleton(Fill, 4, 2.));
                 }
                 if !m.status.is_empty() {
-                    body = body.push(note(&m.status));
+                    body = body.push(note(&m.status).size(12));
                 }
-                body = body
-                    .push(
-                        row![
-                            text(lang.label("Show language")).size(15).width(Fill),
-                            pick_list(metadata::Language::ALL.as_slice(), Some(m.language), |l| {
-                                metadata_msg(M::Language(l))
-                            })
-                            .padding(10)
-                            .style(|t, _| menu_style(t))
-                        ]
-                        .align_y(Center),
-                    )
-                    .push(note(translations))
-                    .push(ghost("TVmaze  ·  CC BY-SA", Msg::Credit));
             }
             Section::Downloads => {
+                body = body.push(
+                    row![
+                        action(
+                            lang.label("Open downloads"),
+                            Some(Msg::Go(Page::Downloads)),
+                            FIRE
+                        )
+                        .padding([7, 14]),
+                        ghost("External client", Msg::Go(Page::Transfers)).padding([7, 12])
+                    ]
+                    .spacing(8),
+                );
+                if let Some(error) = &self.downloads.error {
+                    body = body.push(note(error).size(13));
+                }
                 body = body
-                    .push(row![action(lang.label("Open downloads"),Some(Msg::Go(Page::Downloads)),FIRE),
-                            ghost("External client",Msg::Go(Page::Transfers))].spacing(10))
-                    .push(note("TV Time downloads files directly. Change the folder, speed limits and seeding in Downloads → Options."))
-                    .push(line())
-                    .push(self.client_fields().spacing(14));
+                    .push(self.download_options(if lang == Language::English {
+                        460.
+                    } else {
+                        442.
+                    }))
+                    .push(Self::setting_rule())
+                    .push(self.client_fields().spacing(10));
             }
             Section::Sync => body = body.push(self.connections()),
         }
@@ -334,7 +320,7 @@ impl App {
             .id("settings-body")
             .height(Fill)
             .width(Fill);
-        let mut right = column![header].spacing(16);
+        let mut right = column![header].spacing(18);
         if let Some(error) = &self.error {
             right = right.push(
                 row![
@@ -347,7 +333,7 @@ impl App {
         let panel = row![
             container(rail)
                 .width(if lang == Language::English { 219 } else { 237 })
-                .padding([16, 8])
+                .padding(iced::Padding::default().left(8).right(8).top(34).bottom(8))
                 .height(Fill)
                 .style(
                     move |_| bg(p.sheet).border(iced::border::rounded(16).width(1).color(p.line))
@@ -357,17 +343,23 @@ impl App {
                 .height(Fill)
                 .padding(
                     iced::Padding::default()
-                        .top(21)
+                        .top(16)
                         .left(24)
                         .right(15)
-                        .bottom(22)
+                        .bottom(16)
                 )
         ];
         container(panel)
             .padding(8)
             .id("settings-modal")
             .width((self.window.width - 52.).min(744.))
-            .height((self.window.height - 80.).min(400.))
+            .height((self.window.height - 80.).min(
+                if matches!(page, Section::Downloads | Section::Sync) {
+                    460.
+                } else {
+                    400.
+                },
+            ))
             .style(move |_| container::Style {
                 background: Some(p.paper.into()),
                 border: iced::border::rounded(22).width(1).color(p.line),
@@ -379,5 +371,48 @@ impl App {
                 ..Default::default()
             })
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::downloads::Event as D;
+    use iced_test::Simulator;
+
+    #[test]
+    fn compact_settings_edit_the_embedded_queue_without_a_client() {
+        let (dir, mut app) = crate::ui_tests::fixture();
+        app.settings = Some(Section::Downloads);
+        app.downloads.folder = dir.path().join("Videos");
+        app.downloads.down = "1200".into();
+        app.downloads.up = "48".into();
+        assert!(!app.services.connected);
+        let mut ui = Simulator::with_size(Default::default(), app.window, app.view());
+        ui.click("Apply").unwrap();
+        let action = ui
+            .into_messages()
+            .find(|event| matches!(event,Msg::Download(e) if matches!(**e,D::Apply)))
+            .unwrap();
+        let _ = app.update(action);
+        assert_eq!(app.downloads.error, None);
+        assert_eq!(app.settings, Some(Section::Downloads));
+        drop(app);
+        let app = App::with_store(Store::at(dir.path().to_owned()));
+        assert_eq!(app.downloads.down, "1200");
+        assert_eq!(app.downloads.up, "48");
+    }
+
+    #[test]
+    fn desktop_sheet_keeps_zoom_controls_and_download_notices_accessible() {
+        let (_dir, mut app) = crate::ui_tests::fixture();
+        app.settings = Some(Section::Desktop);
+        crate::ui_tests::snapshot(&app, "desktop-alerts");
+        let mut ui = Simulator::with_size(Default::default(), app.window, app.view());
+        ui.find("Notify when downloads finish").unwrap();
+        ui.click("+").unwrap();
+        assert!(ui.into_messages().any(
+            |event| matches!(event, Msg::Desktop(e) if matches!(*e, desktop::Event::Zoom(1)))
+        ));
     }
 }

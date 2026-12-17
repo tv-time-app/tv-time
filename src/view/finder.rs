@@ -149,11 +149,13 @@ impl App {
                 false,
                 can_search.then(|| msg(Service::Search))
             ),
-self.inspector_icon("finder-options","More options","M3 7H8M12 7H21M3 17H12M16 17H21M8 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M12 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",msg(Service::AdvancedFinder)),
-self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",dismiss)
         ]
         .align_y(Center)
-        .spacing(10);
+        .spacing(4);
+        let header=row![title("Find a file").size(23).width(Fill),
+            self.inspector_icon("finder-options","More options","M3 7H8M12 7H21M3 17H12M16 17H21M8 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M12 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",msg(Service::AdvancedFinder)),
+            self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",dismiss)
+        ].align_y(Center).spacing(6);
         let mut body = column![].spacing(4).width(Fill);
         if s.searching && s.results.is_empty() {
             for width in [318, 282, 375] {
@@ -196,13 +198,6 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
             };
             let active = finder.selected == Some(index);
             let line = row![
-                icon(if active {
-                    "M4 12L9 17L20 6"
-                } else {
-                    "M21 12A9 9 0 1 1 3 12A9 9 0 0 1 21 12"
-                })
-                .width(15)
-                .height(15),
                 column![
                     text(&hit.title)
                         .size(14)
@@ -212,12 +207,17 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                 ]
                 .width(Fill)
                 .spacing(2),
-                meta(size).width(100).align_x(iced::Alignment::End),
+                meta(size).width(86).align_x(iced::Alignment::End),
                 meta(hit.seeds.to_string())
-                    .width(65)
+                    .width(61)
                     .align_x(iced::Alignment::End),
                 meta(hit.leeches.map_or_else(|| "–".into(), |n| n.to_string()))
-                    .width(65)
+                    .width(61)
+                    .align_x(iced::Alignment::End),
+                text("Choose files")
+                    .size(13)
+                    .font(SEMIBOLD)
+                    .width(80)
                     .align_x(iced::Alignment::End)
             ]
             .spacing(10)
@@ -314,8 +314,9 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
         )
         .padding([8, 12]);
         let mut sheet = column![
-            search,
-            row![container(options.wrap()).width(Fill), auto]
+            header,
+            row![search.width(Fill), auto].align_y(Center).spacing(9),
+            row![container(options.wrap()).width(Fill)]
                 .align_y(Center)
                 .spacing(8)
         ]
@@ -345,9 +346,10 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
                 row![
                     sort("Name", OrderBy::Name),
                     space().width(Fill),
-                    sort("Size", OrderBy::Size).width(100),
-                    sort("Seed", OrderBy::Seeds).width(65),
-                    sort("Leech", OrderBy::Leeches).width(65)
+                    sort("Size", OrderBy::Size).width(86),
+                    sort("Seed", OrderBy::Seeds).width(61),
+                    sort("Leech", OrderBy::Leeches).width(61),
+                    space().width(80)
                 ]
                 .spacing(10)
                 .padding(iced::Padding::default().left(16).right(16. + action_width)),
@@ -379,8 +381,8 @@ self.inspector_icon("finder-close",lang.label("Close"),"M6 6L18 18M18 6L6 18",di
         }
         container(sheet)
             .padding(22)
-            .width((self.window.width - 48.).min(990.))
-            .height((self.window.height - 70.).min(650.))
+            .width((self.window.width - 48.).min(864.))
+            .height((self.window.height - 70.).min(256. + s.results.len().clamp(3, 7) as f32 * 62.))
             .style(move |_| {
                 bg(p.sheet)
                     .border(iced::border::rounded(22).width(1).color(p.line))

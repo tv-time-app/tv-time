@@ -8,6 +8,8 @@ pub fn native() -> bool {
         false
     }
 }
+mod welcome;
+pub(crate) use welcome::{Intro, Welcome};
 mod connections;
 mod downloads;
 mod finder;
@@ -229,7 +231,13 @@ impl App {
             .center(Fill)
             .into();
         }
+        let detail = self
+            .selection
+            .and_then(|id| self.library.show(id))
+            .filter(|_| self.page == Page::Library);
         let main = match self.page {
+            Page::Library if detail.is_some() => self.show_page(detail.unwrap()),
+            _ if self.welcome.active => self.welcome_view(),
             Page::Media => self.media_view(),
             Page::Downloads => self.downloads_view(),
             Page::Library | Page::Discover => self.gallery(),
@@ -241,6 +249,8 @@ impl App {
         let mut content = column![].height(Fill).width(Fill);
         if let Some(error) = &self.error
             && self.settings.is_none()
+            && !self.welcome.active
+            && !(self.page == Page::Discover && self.results.is_none() && !self.charts.visible)
         {
             content = content.push(
                 container(
@@ -255,13 +265,21 @@ impl App {
             )
         }
         let mut split = row![main].height(Fill).width(Fill);
-        if self.has_drawer() {
+        if self.has_drawer() && !self.welcome.active && detail.is_none() && self.day.is_none() {
             split = split.push(self.inspector());
         }
         let modal = self.settings;
         let blocked = modal.is_some() || self.services.finder.is_some();
-        let workspace: Ui<'_> =
-            column![self.toolbar(), self.page_header(), content.push(split)].into();
+        let workspace: Ui<'_> = column![
+            self.toolbar(),
+            if detail.is_none() && !self.welcome.active {
+                self.page_header()
+            } else {
+                space().height(0).into()
+            },
+            content.push(split)
+        ]
+        .into();
         let mut layers = stack![
             if native() {
                 let p = self.colors();
@@ -308,6 +326,90 @@ impl App {
                     .padding(18),
             );
         }
+        if self.page == Page::Schedule
+            && !blocked
+            && !self.has_drawer()
+            && self.preview.is_none()
+            && !self.downloads.popover
+            && !self.search_open
+            && !self.backlog
+        {
+            let p = self.colors();
+            let style = move |_: &Theme| {
+                bg(p.sheet)
+                    .border(iced::border::rounded(18).width(1.).color(p.line))
+                    .shadow(iced::Shadow {
+                        color: Color::BLACK.scale_alpha(0.18),
+                        blur_radius: 18.,
+                        offset: iced::Vector::new(0., 6.),
+                    })
+            };
+            let dismiss = || {
+                self.top_icon(
+                    "dismiss-banner",
+                    "Dismiss",
+                    "M6 6L18 18M18 6L6 18",
+                    false,
+                    Some(Msg::DismissBanner),
+                )
+            };
+            if let Some((id, eid)) = self.banner
+                && let Some(show) = self.library.show(id)
+                && let Some(ep) = show
+                    .episodes
+                    .iter()
+                    .find(|e| e.id == eid && e.marks.watched_at.is_none())
+            {
+                let mut line = row![].spacing(9).align_y(Center);
+                if let Some(handle) = self.cached_cover(id) {
+                    line = line.push(
+                        image(handle)
+                            .width(37)
+                            .height(54)
+                            .border_radius(8)
+                            .content_fit(ContentFit::Cover),
+                    )
+                }
+                let line = line
+                    .push(
+                        column![
+                            text(single_line(&show.name, 170., 14., SEMIBOLD))
+                                .size(14)
+                                .font(SEMIBOLD),
+                            note(format!("{} · Now airing", ep.code())).size(12)
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                    )
+                    .push(ghost("Mark watched", Msg::Toggle(id, eid, Toggle::Watched)).padding(6))
+                    .push(dismiss());
+                layers = layers.push(
+                    container(opaque(container(line).width(416).padding(12).style(style)))
+                        .align_right(Fill)
+                        .padding(iced::Padding::default().right(16).top(54)),
+                );
+            } else if self.metadata.unavailable
+                && !self.metadata.refreshing
+                && self.undo_watch.is_empty()
+            {
+                let line = row![
+                    column![
+                        text("Updates unavailable").font(SEMIBOLD).size(14),
+                        note("Showing your saved calendar.").size(13)
+                    ],
+                    ghost("Try again", metadata::msg(metadata::Event::RefreshAll)),
+                    dismiss()
+                ]
+                .spacing(8)
+                .align_y(Center);
+                layers = layers.push(
+                    container(opaque(container(line).padding(13).style(style)))
+                        .center_x(Fill)
+                        .align_bottom(Fill)
+                        .padding(14),
+                );
+            }
+        }
         if self.browse.menu && modal.is_none() {
             layers = layers
                 .push(opaque(
@@ -323,8 +425,28 @@ impl App {
                         .align_right(Fill),
                 );
         }
+        if let Some(date) = self.day
+            && self.page == Page::Schedule
+        {
+            layers = layers.push(self.day_popover(date));
+        }
+        if !blocked
+            && self.page == Page::Schedule
+            && self.search_open
+            && !self.calendar_filter.trim().is_empty()
+            && !self.downloads.popover
+        {
+            layers = layers.push(
+                container(opaque(self.search_results()))
+                    .align_right(Fill)
+                    .padding(iced::Padding::default().top(53).right(16)),
+            );
+        }
         if !blocked && let Some(panel) = self.episode_overlay() {
             layers = layers.push(panel);
+        }
+        if self.downloads.popover && !blocked {
+            layers = layers.push(self.download_popover())
         }
         if blocked {
             let shade = Color::BLACK.scale_alpha(if self.colors().dark { 0.58 } else { 0.22 });
