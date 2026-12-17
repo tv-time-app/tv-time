@@ -88,22 +88,42 @@ async fn tmdb_scene(client: &Client, base: &str, tvdb: u64, token: &str) -> Opti
     Some(format!("https://image.tmdb.org/t/p/w1280/{path}"))
 }
 
-fn write_image(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+pub(crate) fn scene_ready(path: &Path) -> bool {
+    image::image_dimensions(path).is_ok_and(|(w, h)| provider::landscape(w, h))
+}
+
+fn write_image(path: &Path, bytes: Vec<u8>, scene: bool) -> std::io::Result<()> {
+    let mut tmp = tempfile::Builder::new()
+        .suffix(".jpg")
+        .tempfile_in(path.parent().unwrap())?;
     tmp.write_all(&bytes)?;
-    tmp.persist_noclobber(path)?;
+    if scene {
+        if !scene_ready(tmp.path()) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        // Replace a legacy banner only after the new landscape is complete.
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
     Ok(())
 }
 
-async fn cache(client: &Client, path: &Path, url: Option<String>) -> bool {
-    let Some(url) = url.filter(|_| !path.is_file()) else {
-        return false;
+async fn cache(client: &Client, path: &Path, url: Option<String>, scene: bool) -> bool {
+    let Some(url) = url else { return false };
+    let ready = if scene {
+        scene_ready(path)
+    } else {
+        path.is_file()
     };
+    if ready {
+        return false;
+    }
     let Some(bytes) = provider::picture(client.clone(), url).await else {
         return false;
     };
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || write_image(&path, bytes).is_ok())
+    tokio::task::spawn_blocking(move || write_image(&path, bytes, scene).is_ok())
         .await
         .unwrap_or(false)
 }
@@ -122,7 +142,7 @@ pub async fn load(
     let background = dir.join(format!("backdrop-{id}.jpg"));
     let complete = || {
         if backdrop {
-            background.is_file()
+            scene_ready(&background)
         } else {
             poster.is_file()
         }
@@ -139,7 +159,6 @@ pub async fn load(
     }
     let mut changed = false;
     if backdrop
-        && !background.is_file()
         && let Some(external) = tvdb.filter(|v| (1..TRAKT_BASE).contains(v))
         && let Ok(token) = std::env::var("TV_TIME_TMDB_READ_TOKEN")
         && !token.trim().is_empty()
@@ -151,23 +170,23 @@ pub async fn load(
             token.trim(),
         )
         .await;
-        changed |= cache(&client, &background, url).await;
+        changed |= cache(&client, &background, url, true).await;
     }
     if let Some((cover, scene)) = sources {
         if backdrop {
-            changed |= cache(&client, &background, Some(scene)).await;
+            changed |= cache(&client, &background, Some(scene), true).await;
         }
-        if !backdrop || !background.is_file() {
-            changed |= cache(&client, &poster, Some(cover)).await;
+        if !backdrop || !complete() {
+            changed |= cache(&client, &poster, Some(cover), false).await;
         }
     }
     if !complete()
         && let Some((cover, scene)) = resolve(&client, TVMAZE, id, tvdb, backdrop).await
     {
         if backdrop {
-            changed |= cache(&client, &background, scene).await;
+            changed |= cache(&client, &background, scene, true).await;
         }
-        changed |= cache(&client, &poster, cover).await;
+        changed |= cache(&client, &poster, cover, false).await;
     }
     changed
 }
@@ -219,7 +238,9 @@ mod tests {
             .await;
         Mock::given(path("/shows/300/images"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-                "type":"background", "resolutions":{"original":{"url":"backdrop"}}
+                "type":"background", "resolutions":{"original":{"url":"banner","width":828,"height":315}}
+            },{
+                "type":"background", "resolutions":{"original":{"url":"backdrop","width":1920,"height":1080}}
             }])))
             .expect(1)
             .mount(&server)
@@ -238,12 +259,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_valid_landscape_replaces_a_cached_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backdrop-7.jpg");
+        let jpeg = |w, h| {
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::RgbImage::new(w, h)
+                .write_to(&mut data, image::ImageFormat::Jpeg)
+                .unwrap();
+            data.into_inner()
+        };
+        let banner = jpeg(83, 31);
+        std::fs::write(&path, &banner).unwrap();
+        assert!(!scene_ready(&path));
+        assert!(write_image(&path, jpeg(40, 60), true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), banner);
+        let wide = jpeg(160, 90);
+        write_image(&path, wide.clone(), true).unwrap();
+        assert!(scene_ready(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), wide);
+    }
+
     #[tokio::test]
     async fn cache_is_atomic_and_reused() {
         let dir = tempfile::tempdir().unwrap();
         let poster = dir.path().join("poster-100.jpg");
-        write_image(&poster, vec![1, 2, 3]).unwrap();
-        assert!(write_image(&poster, vec![4]).is_err());
+        write_image(&poster, vec![1, 2, 3], false).unwrap();
+        assert!(write_image(&poster, vec![4], false).is_err());
         assert!(
             !load(
                 provider::client().unwrap(),

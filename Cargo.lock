@@ -5215,7 +5215,7 @@ dependencies = [
 
 [[package]]
 name = "tv-time"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "bendy",
@@ -5267,7 +5267,7 @@ dependencies = [
 [[package]]
 name = "tv-time-engine"
 version = "0.2.0"
-source = "git+https://github.com/tv-time-app/tv-time-core.git?rev=527267fd39847237d62d2613ccb842df596ec4ff#527267fd39847237d62d2613ccb842df596ec4ff"
+source = "git+https://github.com/tv-time-app/tv-time-core.git?rev=edf45f71aa4d9d9ae0c1a2212bc04d5fce574285#edf45f71aa4d9d9ae0c1a2212bc04d5fce574285"
 dependencies = [
  "bendy",
  "cap-fs-ext",

@@ -81,7 +81,7 @@ impl App {
         }
         top = top.push(space().width(Fill));
         if d.manual.is_none() && !d.busy {
-            top = top.push(
+            top = top.push(ghost("Find a file", msg(Service::FindFile))).push(
                 container(glass::segment("Options", d.options, dl(D::Options)))
                     .padding(3)
                     .style(glass::surface),
@@ -133,7 +133,7 @@ impl App {
                         .center(58)
                         .style(|t| bg(Colors::of(t).control).border(iced::border::rounded(30))),
                     title("No downloads yet").size(22),
-                    note("Open an episode in your library and choose Find torrent.").center(),
+                    note("Choose Find a file or search from an episode in your library.").center(),
                     action(
                         self.display.language.label("Library"),
                         Some(Msg::Go(Page::Library)),
@@ -222,7 +222,10 @@ impl App {
             if let Some((caption, event)) = primary {
                 controls = controls.push(pill(caption, event, available, CONTROL));
             }
-            if d.streaming(id) {
+            if d.starting == Some(id) {
+                stats.push("Buffering…".into());
+                controls = controls.push(pill("Cancel stream", D::StopStream, true, CONTROL));
+            } else if d.streaming(id) {
                 controls = controls.push(pill("Stop stream", D::StopStream, true, CONTROL));
             } else if matches!(state, State::Downloading) {
                 controls = controls.push(pill("Stream", D::Stream(id), available, FIRE));

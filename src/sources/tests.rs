@@ -60,9 +60,7 @@ fn listing(engine: Engine) -> String {
         Idope => format!(
             "<div class='resultdiv'><div class='resultdivtopname'>{TITLE}</div><div class='resultdivbottonseed'>12</div><div class='resultdivbottonlength'>2 MiB</div><span class='hideinfohash'>{hash}</span></div>"
         ),
-        KATws => format!(
-            "<table class='data'><tr id='entry'><td><a class='cellMainLink'>{TITLE}</a><a href='/link?url=magnet%3A%3Fxt%3Durn%3Abtih%3A{hash}' data-download=''>Link</a></td><td>2 MiB</td><td></td><td>12</td></tr></table>"
-        ),
+        KATws => unreachable!("retired source"),
         Knaben => format!(
             "<table><tr data-id='17'><td></td><td><a href='magnet:?xt=urn:btih:{hash}'>{TITLE}</a></td><td>2 MiB</td><td></td><td>12</td></tr></table>"
         ),
@@ -71,6 +69,9 @@ fn listing(engine: Engine) -> String {
         ),
         Nyaa => format!(
             "<table><tr><td></td><td><a>1 comment</a><a href='/view/17'>{TITLE}</a></td><td><a href='/download/17.torrent'>File</a>{link}</td><td>2 MiB</td><td></td><td>12</td></tr></table>"
+        ),
+        FreeFilms => format!(
+            "<ul><li><p>{TITLE} <a href='/torrents/fixture.torrent'>Download</a>{link}</p></li></ul>"
         ),
         ShowRSS => format!(
             "<ul class='user-timeline'><li><a href='magnet:?xt=urn:btih:{hash}'>{TITLE}</a></li></ul>"
@@ -113,10 +114,18 @@ fn detail(engine: Engine) -> String {
 #[tokio::test]
 async fn all_native_profiles_search_then_resolve_magnet_and_verified_file() {
     assert_eq!(Engine::ALL.len(), 14);
+    assert!(!Engine::ALL.contains(&KATws));
     for engine in Engine::ALL.into_iter().filter(|v| *v != Torznab) {
         let script = Script::default();
         let search = engine.search_url(TITLE).unwrap();
-        if engine == ShowRSS {
+        if engine == TheRarbg {
+            let api = Url::parse("https://therarbg.to/get-posts/order:-se:keywords:Local%20Fixture%20S01E02:paginate_by:100:format:json/").unwrap();
+            script.page(
+                &api,
+                serde_json::json!({"results":[{"n":TITLE,"s":2097152,"se":12,"le":2,"h":hash()}]})
+                    .to_string(),
+            );
+        } else if engine == ShowRSS {
             script.page(&search,"<select><option value='2'>Local</option><option value='7'>Local Fixture</option></select>");
             script.page(&search.join("/browse/7").unwrap(), listing(engine));
         } else {
@@ -131,19 +140,20 @@ async fn all_native_profiles_search_then_resolve_magnet_and_verified_file() {
         let item = &hits[0];
         assert_eq!(item.origin, Some(engine));
         assert_eq!(item.title, TITLE, "{engine}");
-        if engine != ShowRSS {
+        if !matches!(engine, ShowRSS | FreeFilms) {
             assert_eq!(item.seeds, 12, "{engine}");
             assert_eq!(item.bytes, 2 * 1024 * 1024, "{engine}");
         }
         let expected = hash();
         for prefer_file in [false, true] {
-            if engine.needs_details() {
+            if engine.needs_details() && engine != TheRarbg {
                 assert!(item.magnet.is_empty() && item.torrent.is_empty());
                 script.page(&Url::parse(&item.detail).unwrap(), detail(engine));
             }
             if prefer_file {
                 let target = match engine {
                     Nyaa => "https://nyaa.si/download/17.torrent".to_owned(),
+                    FreeFilms => "https://webtorrent.io/torrents/fixture.torrent".to_owned(),
                     LimeTorrents => "https://www.limetorrents.fun/dl/file.torrent".to_owned(),
                     _ => cache_url(&expected),
                 };
@@ -350,14 +360,9 @@ async fn unavailable_and_retired_profiles_do_not_submit_automated_queries() {
             .contains("retired")
     );
     assert!(TheRarbg.browser_url("Ubuntu").is_ok());
-    assert!(
-        TheRarbg
-            .search("Ubuntu")
-            .await
-            .err()
-            .unwrap()
-            .contains("JavaScript")
-    );
+    assert!(rarbg("<script>blocked</script>").is_err());
+    assert!(rarbg(r#"{"results":[{"n":"Title","h":"bad&tr=evil"}]}"#).is_err());
+    assert!(rarbg(r#"{"results":[]}"#).unwrap().is_empty());
     assert_eq!(
         FileMood.browser_url("Ubuntu Desktop").unwrap().as_str(),
         "https://filemood.com/result?q=ubuntu+desktop+in:title"
@@ -442,4 +447,69 @@ async fn v2_direct_file_resolution_is_verified_against_full_magnet_digest() {
     script.torrent(&hit.torrent, &bytes);
     assert!(resolve_with(&hit, true, &script).await.is_err());
     script.done();
+}
+
+#[tokio::test]
+#[ignore = "Live theRARBG JSON and metadata comparison with Ubuntu's official 24.04.1 archive"]
+async fn live_rarbg_ubuntu_metadata() {
+    let hash = "4a3f5e08bcef825718eda30637230585e3330599";
+    let hits = TheRarbg.search("Ubuntu").await.unwrap();
+    let hit = hits
+        .iter()
+        .find(|row| magnet_hash(&row.magnet).as_deref() == Some(hash))
+        .expect("Ubuntu 24.04.1 unavailable");
+    assert!(matches!(
+        resolve(hit, false).await.unwrap(),
+        Input::Magnet(_)
+    ));
+    let Input::File(file) = resolve(hit, true).await.unwrap() else {
+        panic!("Expected verified metadata")
+    };
+    let meta = tv_time_engine::meta::parse(&file).unwrap();
+    assert_eq!(meta.name, "ubuntu-24.04.1-desktop-amd64.iso");
+    println!(
+        "Verified {} bytes of Ubuntu metadata from {} entries.",
+        file.len(),
+        hits.len()
+    );
+}
+
+#[test]
+fn current_uindex_and_torrentdownloads_layouts() {
+    let page = format!(
+        r#"<table class="uk-table"><tr><td><a href="/details.php?id=7">{TITLE}</a><a href="magnet:?xt=urn:btih:{}">Link</a></td><td class="c-size">4 MiB</td><td class="c-seed">16</td><td class="c-leech">2</td></tr></table>"#,
+        hash()
+    );
+    let rows = html::parse(Uindex, &Uindex.base().unwrap(), &page).unwrap();
+    assert_eq!(
+        (rows[0].seeds, rows[0].leeches, rows[0].bytes),
+        (16, Some(2), 4194304)
+    );
+    let html = listing(TorrentDownloads).replace(
+        "<div class='grey_bar3'>",
+        "<div class='inner_container'><div>",
+    ) + "</div>";
+    let rows = html::parse(TorrentDownloads, &TorrentDownloads.base().unwrap(), &html).unwrap();
+    assert_eq!(rows[0].seeds, 12);
+    assert!(rows[0].detail.ends_with("/torrent/17/"));
+}
+
+#[test]
+fn indexed_results_require_matching_source_and_hash() {
+    let row = serde_json::json!({
+        "trackerId":"1337x","title":TITLE,"hash":hash(),"magnetUrl":format!("magnet:?xt=urn:btih:{}",hash()),
+        "liveSeeders":15,"seeders":0,"livePeers":4,"bytes":1234
+    });
+    let mut wrong = row.clone();
+    wrong["trackerId"] = "other".into();
+    let mut mismatch = row.clone();
+    mismatch["hash"] = "A".repeat(40).into();
+    let data = serde_json::to_vec(&serde_json::json!({"hits":[wrong,row,mismatch]})).unwrap();
+    let rows = indexed_1337(&data).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label(), "1337x via Knaben");
+    assert_eq!(
+        (rows[0].seeds, rows[0].leeches, rows[0].bytes),
+        (15, Some(4), 1234)
+    );
 }

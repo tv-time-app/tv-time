@@ -29,12 +29,19 @@ pub struct Source {
     pub delay: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra: Vec<Feed>,
+    // Source feeds have their own keychain entries. Saving or replacing
+    // an external client must not duplicate their keys.
+    #[serde(skip)]
+    pub routes: BTreeMap<Engine, Feed>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<u64, Rule>,
 }
 #[derive(Clone, Default)]
 pub struct Candidate {
     pub origin: Option<Engine>,
+    pub via_knaben: bool,
+    // A routed result remains private (origin == None) for every handoff.
+    pub route: Option<Engine>,
     pub feed_peer: Option<std::net::SocketAddr>,
     pub detail: String,
     pub torrent: String,
@@ -45,6 +52,20 @@ pub struct Candidate {
     pub magnet: String,
 }
 impl Candidate {
+    pub fn engine(&self) -> Engine {
+        self.origin.or(self.route).unwrap_or(Engine::Torznab)
+    }
+    pub fn label(&self) -> String {
+        if let Some(route) = self.route {
+            return format!("{route} via Torznab");
+        }
+        match self.origin {
+            Some(Engine::X1337) if self.via_knaben => "1337x via Knaben".into(),
+            Some(Engine::X1337) => "1337x".into(),
+            origin => origin.unwrap_or(Engine::Torznab).to_string(),
+        }
+    }
+
     /// Only a direct Torznab enclosure can be downloaded without first
     /// asking whether a private result's info hash may leave the feed.
     pub fn private_magnet_only(&self) -> bool {
@@ -59,6 +80,10 @@ pub(crate) fn words(s: &str) -> Vec<String> {
         .collect()
 }
 impl Source {
+    pub fn route(&self, engine: Engine) -> Option<&Feed> {
+        self.routes.get(&engine).filter(|_| engine.supports_feed())
+    }
+
     pub fn configured(&self) -> bool {
         self.engine != Engine::Torznab || !self.url.trim().is_empty()
     }
@@ -68,6 +93,9 @@ impl Source {
         }
         if self.delay > 1440 {
             return Err("Use a delay of up to 1,440 minutes.".into());
+        }
+        if let Some(feed) = self.route(self.engine) {
+            return endpoint(&feed.url);
         }
         if self.engine != Engine::Torznab {
             return Ok(self.engine.to_string());
@@ -91,7 +119,8 @@ impl Source {
         if words(query).is_empty() {
             return Err("Enter a search term.".into());
         }
-        if self.engine != Engine::Torznab {
+        let route = self.route(self.engine);
+        if self.engine != Engine::Torznab && route.is_none() {
             // The public adapter receives no connection details, API keys or
             // credentials from a configured private feed.
             return Ok(self.rank(query, self.engine.search(query).await?));
@@ -104,6 +133,15 @@ impl Source {
             .map_err(|e| e.to_string())?;
         // Keep credentials paired with their own origin. No redirects, no shared
         // authorization headers, and a maximum of five simultaneous requests.
+        // Explicit routes replace the direct request. Never fall back to a
+        // public search if the configured private endpoint fails.
+        if let Some(feed) = route {
+            let mut hits = Self::fetch(&client, &url, &feed.key, query).await?;
+            for hit in &mut hits {
+                hit.route = Some(self.engine);
+            }
+            return Ok(self.rank(query, hits));
+        }
         let mut requests = vec![Self::fetch(&client, &url, &self.key, query)];
         for feed in &self.extra {
             requests.push(Self::fetch(&client, feed.url.trim(), &feed.key, query));
@@ -131,6 +169,18 @@ impl Source {
         Ok(self.rank(query, results))
     }
 
+    fn owns(&self, hit: &Candidate) -> bool {
+        if self.engine != hit.engine() {
+            return false;
+        }
+        match (hit.origin, hit.route) {
+            (Some(engine), None) => engine != Engine::Torznab && self.route(engine).is_none(),
+            (None, Some(engine)) => self.route(engine).is_some(),
+            (None, None) => self.engine == Engine::Torznab,
+            _ => false,
+        }
+    }
+
     fn rank(&self, query: &str, mut results: Vec<Candidate>) -> Vec<Candidate> {
         let mut seen = HashSet::new();
         results.sort_by_key(|v| std::cmp::Reverse(v.seeds));
@@ -141,11 +191,7 @@ impl Source {
             {
                 return false;
             }
-            if let Some(engine) = v.origin {
-                if self.engine != engine || engine == Engine::Torznab {
-                    return false;
-                }
-            } else if self.engine != Engine::Torznab {
+            if !self.owns(v) {
                 return false;
             }
             if !v.magnet.is_empty() {
@@ -198,23 +244,24 @@ impl Source {
         prefer_file: bool,
         embedded: bool,
     ) -> Outcome<Input> {
-        let input = if let Some(engine) = hit.origin {
-            if self.engine != engine || engine == Engine::Torznab {
-                return Err("Choose this source again.".into());
-            }
+        if !self.owns(hit) {
+            return Err("Choose this source again.".into());
+        }
+        let input = if hit.origin.is_some() {
             if embedded && prefer_file && !hit.magnet.is_empty() {
                 return crate::sources::direct_or_magnet(hit).await;
             }
             return crate::sources::resolve(hit, prefer_file).await;
         } else {
-            if self.engine != Engine::Torznab {
-                return Err("Refresh these results before adding.".into());
-            }
             if (!prefer_file || hit.torrent.is_empty()) && !hit.magnet.is_empty() {
                 Input::Magnet(hit.magnet.clone())
             } else {
-                let url = std::iter::once(self.url.as_str())
-                    .chain(self.extra.iter().map(|f| f.url.as_str()))
+                let (main, extra) = match self.route(self.engine) {
+                    Some(feed) => (feed.url.as_str(), &[][..]),
+                    None => (self.url.as_str(), self.extra.as_slice()),
+                };
+                let url = std::iter::once(main)
+                    .chain(extra.iter().map(|f| f.url.as_str()))
                     .filter_map(|base| endpoint(base).ok())
                     .find_map(|base| Self::file_link(&base, &hit.torrent))
                     .ok_or("The torrent link is outside this indexer.")?;
@@ -841,7 +888,6 @@ impl Source {
     pub async fn search_all(&self, query: &str) -> Outcome<Vec<Candidate>> {
         let searches = Engine::ALL
             .into_iter()
-            .filter(|e| !matches!(e, Engine::KATws | Engine::TheRarbg))
             .filter(|e| *e != Engine::Torznab || !self.url.trim().is_empty())
             .filter(|e| {
                 *e != Engine::ShowRSS
@@ -852,6 +898,7 @@ impl Source {
             .map(|engine| async move {
                 let mut source = self.clone();
                 source.engine = engine;
+                source.routes.retain(|e, _| *e == engine);
                 if engine != Engine::Torznab {
                     source.url.clear();
                     source.key.clear();
@@ -885,7 +932,8 @@ fn combine_batches(batches: Vec<Option<Vec<Candidate>>>) -> Outcome<Vec<Candidat
 }
 
 fn merge_results(mut hits: Vec<Candidate>) -> Vec<Candidate> {
-    hits.sort_by_key(|hit| std::cmp::Reverse(hit.seeds));
+    // Preserve the publisher's hash-bound enclosure over duplicate magnets.
+    hits.sort_by_key(|hit| std::cmp::Reverse((hit.origin == Some(Engine::FreeFilms), hit.seeds)));
     let mut seen = HashSet::new();
     hits.retain(|hit| {
         let key = if let Some(hash) = crate::sources::magnet_hash(&hit.magnet) {
@@ -897,6 +945,7 @@ fn merge_results(mut hits: Vec<Candidate>) -> Vec<Candidate> {
         };
         seen.insert(key)
     });
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.seeds));
     hits
 }
 #[test]

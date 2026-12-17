@@ -53,9 +53,8 @@ fn region(p: Colors, state: button::Status, radius: f32) -> button::Style {
 }
 
 impl App {
-    fn listing<'a>(&self, line: &Listing<'a>, date: NaiveDate, width: f32) -> Ui<'a> {
+    fn listing<'a>(&self, line: &Listing<'a>, date: NaiveDate, width: f32, p: Colors) -> Ui<'a> {
         let lang = self.display.language;
-        let p = self.colors();
         let show = line.show;
         let ep = line.first;
         let checked = line.watched;
@@ -173,9 +172,8 @@ impl App {
             })
             .into()
     }
-    pub(super) fn calendar(&self) -> Ui<'_> {
+    pub(super) fn calendar(&self, p: Colors, on_art: bool) -> Ui<'_> {
         let lang = self.display.language;
-        let p = self.colors();
         let origin = tv_time_core::calendar_origin(self.start, self.library.monday_first);
         let days = self.filtered_days::<42>(origin);
         let wide = self.window.width
@@ -263,7 +261,7 @@ impl App {
                 };
                 let mut list = column![].spacing(3).padding([1, 4]).width(Fill);
                 for line in lines.iter().take(visible) {
-                    list = list.push(self.listing(line, date, cell_width))
+                    list = list.push(self.listing(line, date, cell_width, p))
                 }
                 if lines.len() > visible {
                     let count = lines[visible..].iter().map(|l| l.count).sum::<usize>();
@@ -298,10 +296,13 @@ impl App {
                     )
                 }
                 if i > 0 {
-                    week = week.push(
-                        container(space().width(1).height(Fill))
-                            .style(move |_| bg(Color::TRANSPARENT)),
-                    );
+                    let rule = if on_art {
+                        p.line.scale_alpha(0.55)
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    week = week
+                        .push(container(space().width(1).height(Fill)).style(move |_| bg(rule)));
                 }
                 week = week.push(container(cell).width(Fill).height(Fill).style(move |_| {
                     if today {
@@ -343,12 +344,12 @@ mod tests {
             let mut month = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 app.window,
-                app.calendar(),
+                app.calendar(app.colors(), false),
             );
             let mut week = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 app.window,
-                app.week_board(),
+                app.week_board(app.colors()),
             );
             (
                 month.find("Northbound").unwrap().visible_bounds().unwrap(),

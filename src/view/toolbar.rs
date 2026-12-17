@@ -25,10 +25,9 @@ impl App {
         } else {
             17.
         };
-        let glyph = icon(path)
-            .width(size)
-            .height(size)
-            .style(move |_, _| svg::Style {
+        let glyph = icon(path).width(size).height(size).style(move |t, _| {
+            let p = Colors::of(t);
+            svg::Style {
                 color: Some(if active {
                     p.paper
                 } else if enabled {
@@ -36,11 +35,13 @@ impl App {
                 } else {
                     p.muted.scale_alpha(0.46)
                 }),
-            });
+            }
+        });
         let target = button(container(glyph).center(32).id(id))
             .padding(0)
             .on_press_maybe(event)
-            .style(move |_, s| {
+            .style(move |t, s| {
+                let p = Colors::of(t);
                 let alpha = match s {
                     button::Status::Pressed => 0.18,
                     button::Status::Hovered => 0.09,
@@ -116,7 +117,6 @@ impl App {
                 ),
                 _ => return space().width(Fill).into(),
             };
-        let p = self.colors();
         let placeholder = if self.window.width < 980. {
             lang.label("Search")
         } else {
@@ -126,8 +126,8 @@ impl App {
             icon(LENS)
                 .width(16)
                 .height(16)
-                .style(move |_, _| svg::Style {
-                    color: Some(p.muted)
+                .style(move |t, _| svg::Style {
+                    color: Some(Colors::of(t).muted)
                 }),
             text_input(placeholder, query)
                 .id(id)
@@ -302,7 +302,7 @@ impl App {
         }
         tools.into()
     }
-    pub(super) fn toolbar(&self) -> Ui<'_> {
+    pub(super) fn toolbar(&self, on_art: bool) -> Ui<'_> {
         let lang = self.display.language;
         let compact = self.window.width < 980.;
         let tab = |label: &'static str, active, go| glass::segment(lang.label(label), active, go);
@@ -361,7 +361,10 @@ impl App {
         "M9.5 2H14.5L15 5L17 6L20 5L22 9L19.5 11V13L22 15L20 19L17 18L15 19L14.5 22H9.5L9 19L7 18L4 19L2 15L4.5 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",self.settings.is_some(),Some(Msg::Setting(Section::Home)));
         let bar = row![
             space().width(Fill),
-            container(tabs).padding(3).style(glass::chrome).id("tabs"),
+            container(tabs)
+                .padding(3)
+                .style(move |t| glass::toolbar_surface(t, on_art))
+                .id("tabs"),
             container(
                 container(
                     row![
@@ -379,7 +382,7 @@ impl App {
                 )
                 .padding(2)
                 .id("tools-glass")
-                .style(glass::chrome)
+                .style(move |t| glass::toolbar_surface(t, on_art))
             )
             .align_right(Fill)
         ]

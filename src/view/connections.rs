@@ -376,11 +376,45 @@ impl App {
                         .width(iced::Length::FillPortion(2)),
                 )
                 .push(editable("key", "API key", &source.key).secure(true));
+        } else if source.engine.supports_feed() {
+            let feed = source.route(source.engine);
+            source_row = source_row.push(
+                editable(
+                    "route_url",
+                    "Optional Torznab URL for this source",
+                    feed.map_or("", |r| &r.url),
+                )
+                .width(iced::Length::FillPortion(2)),
+            );
+            if let Some(feed) = feed {
+                source_row =
+                    source_row.push(editable("route_key", "API key", &feed.key).secure(true));
+            }
         } else {
             source_row =
                 source_row.push(note("Search only for content you can legally download.").size(13))
         }
         body = body.push(source_row);
+        if source.engine.supports_feed() {
+            let configured = source.route(source.engine).is_some();
+            let hint = if configured {
+                "Only this feed is used for this source."
+            } else {
+                "Add a Torznab feed to replace direct search."
+            };
+            let mut feeds = row![
+                note(hint).size(13).width(Fill),
+                ghost("Load feed", msg(E::LoadFeed))
+            ]
+            .align_y(Center)
+            .spacing(8);
+            if configured {
+                feeds = feeds
+                    .push(ghost("Save feed", msg(E::SaveFeed)))
+                    .push(ghost("Forget feed", msg(E::ForgetFeed)));
+            }
+            body = body.push(feeds);
+        }
         if s.filters {
             body = body
                 .push(row![
@@ -444,7 +478,10 @@ impl App {
                 body = body.push(note(&s.search_note));
             }
         }
-        if source.engine != Engine::Torznab && s.results.iter().any(|v| v.torrent.is_empty()) {
+        if s.results
+            .iter()
+            .any(|v| v.origin.is_some() && v.torrent.is_empty())
+        {
             body = body
                 .push(note("Saving a magnet as a file sends its info hash to iTorrents.").size(13))
         }
@@ -465,7 +502,11 @@ impl App {
             let mut item = row![
                 column![
                     text(&hit.title).size(15),
-                    note(format!("{} seeders   ·   {size}", hit.seeds))
+                    note(if hit.origin == Some(Engine::FreeFilms) {
+                        hit.label()
+                    } else {
+                        format!("{}   ·   {} seeders   ·   {size}", hit.label(), hit.seeds)
+                    })
                 ]
                 .width(Fill)
                 .spacing(4)

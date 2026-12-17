@@ -268,6 +268,16 @@ struct Resolutions {
 #[derive(Deserialize)]
 struct Source {
     url: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+// TVmaze also categorizes narrow title banners as backgrounds. Choose a
+// landscape that can fill the calendar without magnifying a strip of text.
+pub(crate) fn landscape(width: u32, height: u32) -> bool {
+    height > 0 && (1.25..=2.4).contains(&(width as f32 / height as f32))
 }
 
 pub(crate) async fn art_sources(
@@ -286,8 +296,10 @@ pub(crate) async fn art_sources(
         .and_then(|a| a.resolutions.medium.as_ref());
     let background = images
         .iter()
-        .find(|a| a.kind == "background")
-        .map(|a| &a.resolutions.original);
+        .filter(|a| a.kind == "background")
+        .map(|a| &a.resolutions.original)
+        .filter(|s| s.width.zip(s.height).is_none_or(|(w, h)| landscape(w, h)))
+        .min_by_key(|s| s.width.unwrap_or_default().abs_diff(1920));
     (
         poster.map(|p| p.url.clone()),
         background.map(|p| p.url.clone()),

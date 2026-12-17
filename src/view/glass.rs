@@ -2,6 +2,17 @@ use super::*;
 use chrono::Duration;
 use iced::widget::column;
 
+pub(super) fn toolbar_surface(t: &Theme, on_art: bool) -> container::Style {
+    if on_art {
+        // The full-bleed scene sits above AppKit's native material views.
+        return bg(Color::BLACK.scale_alpha(0.32)).border(
+            iced::border::rounded(99)
+                .width(1)
+                .color(Color::WHITE.scale_alpha(0.16)),
+        );
+    }
+    chrome(t)
+}
 pub(super) fn chrome(t: &Theme) -> container::Style {
     if native() {
         container::Style::default()
@@ -77,7 +88,7 @@ impl App {
                 .take(28),
         )
     }
-    pub(super) fn page_header(&self) -> Ui<'_> {
+    pub(super) fn page_header(&self, on_art: bool) -> Ui<'_> {
         let lang = self.display.language;
         let compact = self.window.width < 980.;
         let size = if compact { 23 } else { 30 };
@@ -128,7 +139,7 @@ impl App {
                 ])
                 .padding(3)
                 .id("mode-glass")
-                .style(chrome),
+                .style(move |t| toolbar_surface(t, on_art)),
             );
             right = right.push(
                 container(
@@ -153,7 +164,7 @@ impl App {
                 )
                 .padding(2)
                 .id("dates-glass")
-                .style(chrome),
+                .style(move |t| toolbar_surface(t, on_art)),
             );
         } else {
             if self.page == Page::Library {
@@ -209,9 +220,8 @@ impl App {
             skeleton(w, h, 10.)
         }
     }
-    pub(super) fn week_board(&self) -> Ui<'_> {
+    pub(super) fn week_board(&self, p: Colors) -> Ui<'_> {
         let start = self.week_start();
-        let p = self.colors();
         let lang = self.display.language;
         let available = self.window.width
             - if self.has_drawer() && self.day.is_none() {
@@ -231,6 +241,7 @@ impl App {
             let today = date == self.today;
             let day_label = row![
                 note(lang.weekday(date))
+                    .color(p.muted)
                     .size(if width < 75. { 11 } else { 13 })
                     .wrapping(text::Wrapping::None),
                 container(

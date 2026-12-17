@@ -9,13 +9,13 @@ serde_json = "1"
 
 [package]
 name = "tv-time"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
-tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="527267fd39847237d62d2613ccb842df596ec4ff"}
+tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="edf45f71aa4d9d9ae0c1a2212bc04d5fce574285"}
 ttf-parser = "0.25"
 unicode-segmentation = "1"
 tv-time-core = { path = "core" }
@@ -46,7 +46,7 @@ tokio = {version="1", features=["sync","rt","time","net","io-util","macros"]}
 debug = 0
 
 [dev-dependencies]
-tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="527267fd39847237d62d2613ccb842df596ec4ff",features=["loopback-tests"]}
+tv-time-engine={git="https://github.com/tv-time-app/tv-time-core.git", rev="edf45f71aa4d9d9ae0c1a2212bc04d5fce574285",features=["loopback-tests"]}
 wiremock = "0.6"
 iced_test = "0.14"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

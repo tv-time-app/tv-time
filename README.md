@@ -33,11 +33,13 @@ Open a show from a day or your library. Choose **All seasons** or a season, then
 
 ## Downloads
 
-Select the download arrow beside Refresh for a complete series or season pack. The arrow on an episode opens a search for just that episode. Opening the dialog searches all supported public sources and configured Torznab feeds concurrently. This shares the query with multiple providers. Select a single provider in the dialog to narrow subsequent searches. Results show the source, size and seeder count. Matching magnet hashes keep the highest-seeded listing. Changing the source or scope runs a new search. Press Return after editing a query.
+Select the download arrow beside Refresh for a complete series or season pack. The arrow on an episode opens a search for just that episode. Opening the dialog searches all supported public sources and configured Torznab feeds concurrently. This shares the query with multiple providers. Select a single provider in the dialog to narrow subsequent searches. Results show the source, size and seeder count. Matching magnet hashes keep the highest-seeded listing, with preference for a hash-verified publisher enclosure from the free film catalog. Changing the source or scope runs a new search. Press Return after editing a query.
 
 ### Built-in downloads
 
-**Auto download** ranks seeded matches by title, scope and seeder count, respects quality and size filters, and tries up to four results if metadata is unavailable or no matching video is found. It skips samples and extras. When results are ambiguous, choose a row to inspect the source and select video files yourself. The external-open, magnet and save icons remain available.
+To search without adding anything to your library, open **Downloads → Open downloads → Find a file**. Choose **WebTorrent · Free films** to search the [public film catalog](https://webtorrent.io/free-torrents) locally. The catalog supplies links and hashes only. TV Time uses its own Rust engine for the transfer. An exact title with a pinned torrent takes priority in Auto download. The catalog does not publish seeder counts or file sizes, so a minimum seeder count or size constraint will exclude it.
+
+**Auto download** ranks seeded matches by title, scope and seeder count, respects quality and size filters, and tries up to four results if metadata is unavailable, no matching video is found or peers fail before the first verified bytes arrive. Backup listings stay in memory only for the current session. Pausing or manually retrying a job clears its backup listings. It skips samples and extras. When results are ambiguous, choose a row to inspect the source and select video files yourself. The external-open, magnet and save icons remain available.
 
 The [TV Time engine](https://github.com/tv-time-app/tv-time-core) is compiled into the app. BitTorrent peers and trackers can see your IP address. Download only material you are allowed to share. Torznab results use tracker-only discovery. Public magnets can use DHT. Some private peers decline magnet metadata. Choose a source with a direct enclosure in that case.
 
@@ -45,17 +47,21 @@ Click the toolbar download icon for quick controls. **Clear done** clears comple
 
 The local SQLite queue contains metadata and may contain private tracker addresses. Do not share it. The engine supports BitTorrent v1, v2 and hybrid metadata with TCP and outbound uTP connections. Seeding uses TCP. When only a v1 identity is available for a hybrid magnet, verification can be limited to v1.
 
-**Stream** plays the primary selected video as it downloads. TV Time prioritizes video boundaries, serves verified ranges over a temporary loopback URL, and tries installed media players before the browser. Playback depends on peer availability, file format and player codec support. Missing pieces can stall playback. Pause, remove or choose **Stop stream** to revoke the local URL. Keep TV Time running while watching.
+**Stream** plays the primary selected video as it downloads. TV Time assigns the video boundaries to responsive peers and retries missing pieces first. Playback begins after the first video piece passes verification. It serves verified ranges over a temporary loopback URL. Supported players include VLC, IINA, mpv and FFplay in standard installation locations. The browser is the fallback. Playback depends on peer availability, file format and player codec support. Missing pieces can stall playback. Pause, remove or choose **Stop stream** to revoke the local URL. Keep TV Time running while watching.
 
 ### Optional external clients
 
 Open **Settings → Downloads → External client**. Profiles include Transmission, qBittorrent, aria2, Deluge, rTorrent, µTorrent, BiglyBT, KTorrent, tTorrent and Tixati. Capabilities vary. Use HTTPS outside loopback. Save connection details in the operating system credential store. Linked jobs can mark episodes downloaded on completion. Queue controls act on the connected client.
 
-In **Search indexer**, choose a supported legacy source or configure Torznab or Jackett. The default is a blank Torznab configuration. Choosing a public source shares your search with that provider. Submit the indexer search explicitly. Select **Save .torrent** to save verified metadata or send the result to a client. For magnet links, the app can look up the info hash through iTorrents. Private indexer results require confirmation before that lookup. If a provider refuses app access, try **Open in browser** where available. See the [source checks](docs/source-checks.md) for tested providers and limitations. Source checks reject untrusted targets and mismatched metadata. Use only content you have permission to download.
+In **Search indexer**, choose a supported legacy source or configure Torznab or Jackett. The default is a blank Torznab configuration. Choosing a public source shares your search with that provider. Submit the indexer search explicitly. Select **Save .torrent** to save verified metadata or send the result to a client. For magnet links, the app can look up the info hash through iTorrents. Private indexer results require confirmation before that lookup. If a provider refuses app access, try **Open in browser** where available. In a failed Finder search, use **Open .torrent…** to review a local file and confirm which videos to download. See the [source checks](docs/source-checks.md) for tested providers and limitations. Source checks reject untrusted targets and mismatched metadata. Use only content you have permission to download.
 
 Per-show rules support naming, numbering, size, quality, keyword and seeder filters, plus destination options where supported. Automatic matching is opt-in. Check the preview before enabling it.
 
 ## Playback
+
+**1337x + Knaben** tries the direct provider first. On failure, the search term goes to [Knaben](https://knaben.org/api/v2/) with a 1337x filter. TV Time accepts only 1337x entries whose hash matches their magnet. These results are labeled **1337x via Knaben**.
+
+If a provider refuses direct searches, select **Configure feed** in the failed search or open **More options → Search indexer**. For ETag, iDope, Uindex, TorrentDownloads and 1337x you can enter a Torznab endpoint and optional key. Use HTTPS or local HTTP and put the key in its separate field. An active feed replaces direct search for that source, including in All sources. A feed error never retries that source publicly. To search privately, select just that source before submitting a query in Find a file. **Save feed** stores the connection in the system credential store. **Load feed** enables it in another session. Clear the URL to switch back to direct search or choose **Forget feed** to remove its saved credentials.
 
 Open playback on an episode to link a local file and select a player. Video Station requires a compatible Synology server. Mounted files work through the local picker. Optional subtitle search uses an OpenSubtitles key entered in the app or supplied as `TV_TIME_OPENSUBTITLES_API_KEY`.
 
@@ -83,4 +89,4 @@ Discover opens on trending shows with a configured Trakt client ID. Without one 
 
 ### Updates and downloads
 
-Settings → About checks GitHub for a stable release at startup and daily. Automatic installation is opt-in. TV Time checks the Ed25519 signature over the version, platform archive name and SHA-256 before installing. Reopen the app to finish. Keep the extracted application in a writable location. The app signature for macOS is ad hoc and the Windows binary is unsigned.
+Settings → About checks GitHub for a stable release at startup and daily. Automatic installation is opt-in. TV Time checks the Ed25519 signature over the version, platform archive name and SHA-256 before installing. Reopen the app to finish. Keep TV Time in a writable location. Linux AppImages from 0.8.0 onward update the signed image in place and keep its existing filename. Replace older AppImages manually once. The portable Linux archive updates the extracted executable. The app signature for macOS is ad hoc and the Windows binary is unsigned.

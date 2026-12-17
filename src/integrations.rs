@@ -70,6 +70,7 @@ pub enum Selection {
 #[derive(Clone)]
 pub enum Event {
     Find(u64, Scope),
+    FindFile,
     Quality(&'static str),
     SortHits(OrderBy),
     FindWith(Option<sources::Engine>),
@@ -93,6 +94,9 @@ pub enum Event {
     Xem(rules::XemEvent),
     Destination(u64, bool, String),
     SourceEdit(&'static str, String),
+    SaveFeed,
+    LoadFeed,
+    ForgetFeed,
     Search,
     Auto,
     Allow(u64, bool),
@@ -202,7 +206,7 @@ fn read_file(path: &std::path::Path, limit: u64) -> Outcome<Vec<u8>> {
     }
     Ok(bytes)
 }
-async fn choose(torrent: bool) -> Outcome<Option<Vec<u8>>> {
+pub(crate) async fn choose(torrent: bool) -> Outcome<Option<Vec<u8>>> {
     let dialog = rfd::AsyncFileDialog::new();
     let dialog = if torrent {
         dialog.add_filter("Torrent", &["torrent"])
@@ -314,6 +318,7 @@ impl Services {
     }
     pub fn browser_search(&self) -> Option<url::Url> {
         if self.all_sources()
+            || self.source.route(self.active_engine()).is_some()
             || !self.failed_search
             || (!self.show_source && self.finder.is_none())
             || self.searching
@@ -363,7 +368,7 @@ impl Services {
         let epoch = self.search_epoch;
         let mut source = self.source.clone();
         source.engine = if self.all_sources() {
-            hit.origin.unwrap_or(sources::Engine::Torznab)
+            hit.engine()
         } else {
             self.active_engine()
         };
@@ -667,6 +672,10 @@ impl App {
                     }
                 });
             }
+            FindFile => {
+                s.title_finder(String::new());
+                return Ok(operation::focus("finder-input"));
+            }
             Find(id, scope) => {
                 s.begin_finder(&self.library, id, scope)?;
                 self.confirm_watch = false;
@@ -722,6 +731,7 @@ impl App {
             }
             CloseFinder => s.close_finder(),
             AdvancedFinder if s.finder.is_some() => {
+                let engine = s.active_engine();
                 let target = s.target;
                 let query = s.term.clone();
                 s.close_finder();
@@ -730,6 +740,10 @@ impl App {
                 } else {
                     self.update(Msg::Go(Page::Transfers))
                 };
+                if engine.supports_feed() && self.services.source.engine != engine {
+                    self.services.clear_auto();
+                    self.services.source.engine = engine;
+                }
                 self.services.show_source = true;
                 self.services.filters = true;
                 self.services.term = query;
@@ -795,6 +809,44 @@ impl App {
                     s.term = s.source.query(&self.library, show, id).unwrap_or_default();
                 }
             }
+            SaveFeed | LoadFeed | ForgetFeed if s.source.engine.supports_feed() => {
+                let engine = s.source.engine;
+                let entry = trakt::vault(&format!("torznab-{engine:?}"))?;
+                if matches!(event, SaveFeed) {
+                    let feed = s.source.route(engine).ok_or("Enter a feed URL.")?;
+                    transfers::endpoint(&feed.url)?;
+                    let json = serde_json::to_string(feed).map_err(|_| "Cannot encode feed.")?;
+                    entry
+                        .set_password(&json)
+                        .map_err(|_| "Could not save this feed securely.")?;
+                    s.search_note = "Feed saved on this device.".into();
+                } else {
+                    let feed = if matches!(event, LoadFeed) {
+                        let raw = entry
+                            .get_password()
+                            .map_err(|_| "No saved feed found for this source.")?;
+                        let feed: rules::Feed =
+                            serde_json::from_str(&raw).map_err(|_| "Saved feed is unreadable.")?;
+                        transfers::endpoint(&feed.url)?;
+                        Some(feed)
+                    } else {
+                        entry
+                            .delete_credential()
+                            .map_err(|_| "Could not remove the saved feed.")?;
+                        None
+                    };
+                    s.reset_search();
+                    s.clear_auto();
+                    if let Some(feed) = feed {
+                        s.source.routes.insert(engine, feed);
+                        s.search_note =
+                            "Feed loaded. Searches for this source use only this feed.".into();
+                    } else {
+                        s.source.routes.remove(&engine);
+                        s.search_note = "Feed removed. Direct search restored.".into();
+                    }
+                }
+            }
             SourceEdit(field, value) => {
                 s.reset_search();
                 if field != "term" {
@@ -813,6 +865,20 @@ impl App {
                         s.source.key.clear();
                     }
                     "key" => s.source.key = value,
+                    "route_url" if s.source.engine.supports_feed() => {
+                        if value.is_empty() {
+                            s.source.routes.remove(&s.source.engine);
+                        } else {
+                            let feed = s.source.routes.entry(s.source.engine).or_default();
+                            feed.url = value;
+                            feed.key.clear();
+                        }
+                    }
+                    "route_key" if s.source.engine.supports_feed() => {
+                        if let Some(feed) = s.source.routes.get_mut(&s.source.engine) {
+                            feed.key = value;
+                        }
+                    }
                     "term" => s.term = value,
                     "include" => s.source.require = value,
                     "exclude" => s.source.exclude = value,
@@ -1122,7 +1188,9 @@ impl App {
                     })
                     .map_err(|_| "Saved connection is unreadable.")?;
                 s.edit();
+                let routes = std::mem::take(&mut s.source.routes);
                 (s.config, s.source) = settings;
+                s.source.routes = routes;
                 s.edit_client = false;
                 s.show_source = s.source.configured() && s.target.is_some();
                 return Ok(self.service(Run(Command::List)));
@@ -1130,7 +1198,10 @@ impl App {
             ForgetClient => {
                 s.edit();
                 s.config = Config::default();
-                s.source = Default::default();
+                s.source = indexer::Source {
+                    routes: std::mem::take(&mut s.source.routes),
+                    ..Default::default()
+                };
                 s.edit_client = false;
                 s.term.clear();
                 s.magnet.clear();
@@ -1475,6 +1546,38 @@ mod tests {
         let (_, library) = Store::at(dir.path().into()).unwrap();
         assert!(library.shows[0].episodes[0].marks.downloaded);
         assert!(library.shows[0].episodes[0].marks.watched_at.is_none());
+    }
+
+    #[test]
+    fn private_routes_never_fall_back_to_a_browser_or_reuse_an_old_key() {
+        let (_dir, mut app) = fixture();
+        let engine = sources::Engine::Uindex;
+        let _ = app.service(Event::Engine(engine));
+        let _ = app.service(Event::SourceEdit(
+            "route_url",
+            "https://one.invalid/api".into(),
+        ));
+        let _ = app.service(Event::SourceEdit("route_key", "secret".into()));
+        let stored = serde_json::to_vec(&app.services.source).unwrap();
+        let source: indexer::Source = serde_json::from_slice(&stored).unwrap();
+        assert!(
+            source.routes.is_empty(),
+            "client config must not duplicate feed credentials"
+        );
+        assert_eq!(app.services.source.route(engine).unwrap().key, "secret");
+        assert!(source.route(sources::Engine::Idope).is_none());
+        let _ = app.service(Event::SourceEdit(
+            "route_url",
+            "https://two.invalid/api".into(),
+        ));
+        let s = &mut app.services;
+        assert!(s.source.route(engine).unwrap().key.is_empty());
+        s.term = "private query".into();
+        s.failed_search = true;
+        s.show_source = true;
+        assert!(s.browser_search().is_none());
+        let _ = app.service(Event::SourceEdit("route_url", String::new()));
+        assert!(app.services.source.routes.is_empty());
     }
 
     #[test]

@@ -87,12 +87,7 @@ impl App {
             row![]
         };
         let providers = std::iter::once(Provider(None))
-            .chain(
-                Engine::ALL
-                    .into_iter()
-                    .filter(|e| *e != Engine::KATws)
-                    .map(|e| Provider(Some(e))),
-            )
+            .chain(Engine::ALL.into_iter().map(|e| Provider(Some(e))))
             .collect::<Vec<_>>();
         let options = options
             .spacing(8)
@@ -136,7 +131,7 @@ impl App {
         let can_search =
             s.can_search() && !s.searching && !s.job_pending && !s.term.trim().is_empty();
         let search = row![
-            connections::field("Show or episode", &s.term)
+            connections::field("Movie, show or episode", &s.term)
                 .id("finder-input")
                 .padding([9, 14])
                 .size(14)
@@ -203,14 +198,18 @@ impl App {
                         .size(14)
                         .font(SEMIBOLD)
                         .wrapping(text::Wrapping::WordOrGlyph),
-                    note(hit.origin.unwrap_or(Engine::Torznab).to_string()).size(11)
+                    note(hit.label()).size(11)
                 ]
                 .width(Fill)
                 .spacing(2),
                 meta(size).width(86).align_x(iced::Alignment::End),
-                meta(hit.seeds.to_string())
-                    .width(61)
-                    .align_x(iced::Alignment::End),
+                meta(if hit.origin == Some(Engine::FreeFilms) {
+                    "–".into()
+                } else {
+                    hit.seeds.to_string()
+                })
+                .width(61)
+                .align_x(iced::Alignment::End),
                 meta(hit.leeches.map_or_else(|| "–".into(), |n| n.to_string()))
                     .width(61)
                     .align_x(iced::Alignment::End),
@@ -323,10 +322,19 @@ impl App {
         .spacing(8);
         if !s.search_note.is_empty() {
             let mut status = row![note(&s.search_note).size(13).width(Fill)].align_y(Center);
+            if s.failed_search && finder.engine.is_some_and(Engine::supports_feed) {
+                status = status.push(ghost("Configure feed", msg(Service::AdvancedFinder)));
+            }
             if s.browser_search().is_some() {
                 status = status.push(ghost(
                     "Open in browser",
                     msg(Service::OpenSearch(s.search_epoch)),
+                ));
+            }
+            if s.results.is_empty() && !s.searching && !s.job_pending && !self.downloads.busy {
+                status = status.push(ghost(
+                    "Open .torrent…",
+                    crate::downloads::msg(crate::downloads::Event::OpenFile(s.search_epoch)),
                 ));
             }
             sheet = sheet.push(status);

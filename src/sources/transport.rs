@@ -96,9 +96,23 @@ pub(super) fn link(engine: Engine, base: &Url, raw: &str, file: bool) -> Option<
     allowed(engine, &url, file).then(|| url.to_string())
 }
 
+pub(super) async fn indexed_1337(query: &str) -> Outcome<Vec<u8>> {
+    let mut url = Url::parse("https://api.knaben.org/v2/search").map_err(|_| BAD_LINK)?;
+    url.query_pairs_mut()
+        .append_pair("q", query.trim())
+        .append_pair("t", "1337x")
+        .append_key_only("dead")
+        .append_pair("s", "100")
+        .append_pair("o", "seeders");
+    read(request(&url, false).await?, HTML_LIMIT).await
+}
+
 async fn request(url: &Url, file: bool) -> Outcome<Response> {
+    request_at(url, file, false).await
+}
+async fn request_at(url: &Url, file: bool, retry: bool) -> Outcome<Response> {
     let host = url.domain().ok_or(BAD_LINK)?;
-    let addrs: Vec<SocketAddr> =
+    let mut addrs: Vec<SocketAddr> =
         tokio::time::timeout(Duration::from_secs(6), tokio::net::lookup_host((host, 443)))
             .await
             .map_err(|_| "Source address lookup timed out.")?
@@ -106,6 +120,9 @@ async fn request(url: &Url, file: bool) -> Outcome<Response> {
             .collect();
     if addrs.is_empty() || addrs.iter().any(|a| !permitted_ip(a.ip())) {
         return Err(BAD_LINK.into());
+    }
+    if retry {
+        addrs.reverse();
     }
     let client = Client::builder()
         .https_only(true)
@@ -127,6 +144,10 @@ async fn request(url: &Url, file: bool) -> Outcome<Response> {
             reqwest::header::ACCEPT,
             if file {
                 "application/x-bittorrent, application/octet-stream"
+            } else if url.host_str() == Some("api.knaben.org")
+                || url.host_str() == Some("therarbg.to") && url.path().ends_with(":format:json/")
+            {
+                "application/json"
             } else {
                 "text/html"
             },
@@ -194,7 +215,17 @@ impl Fetch for Public {
         if engine == Engine::KATws {
             return Err("KATws is retired. Select another source.".into());
         }
-        let res = request(url, file).await?;
+        // A stalled connection should not consume the entire all-source
+        // deadline. Retry a slow GET once at the same validated origin.
+        // Any HTTP response, including a refusal, is final.
+        let res = if !file && engine == Engine::LimeTorrents {
+            match tokio::time::timeout(Duration::from_secs(4), request(url, false)).await {
+                Ok(response) => response?,
+                Err(_) => request_at(url, false, true).await?,
+            }
+        } else {
+            request(url, file).await?
+        };
         read(res, if file { FILE_LIMIT } else { HTML_LIMIT }).await
     }
 }

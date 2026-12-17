@@ -6,7 +6,7 @@ use std::{
     ops::Range,
     path::Path,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -18,7 +18,9 @@ use tokio::{
 use tv_time_engine::{Job, storage};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-const PIECE_WAIT: Duration = Duration::from_secs(25);
+// A peer that stops sending blocks can take 30s to time out before
+// another peer picks up the piece. Allow time for that retry.
+const PIECE_WAIT: Duration = Duration::from_secs(90);
 const MAX_CLIENTS: usize = 4;
 
 #[derive(Clone)]
@@ -26,6 +28,7 @@ pub struct Server {
     pub id: i64,
     pub url: String,
     _listener: Arc<Listener>,
+    finished: Arc<OnceLock<bool>>,
 }
 
 impl fmt::Debug for Server {
@@ -92,7 +95,9 @@ const PLAYERS: &[&str] = &[
     "/Applications/IINA.app/Contents/MacOS/iina-cli",
     "/Applications/mpv.app/Contents/MacOS/mpv",
     "/opt/homebrew/bin/mpv",
+    "/opt/homebrew/bin/ffplay",
     "/usr/local/bin/mpv",
+    "/usr/local/bin/ffplay",
 ];
 #[cfg(target_os = "windows")]
 const PLAYERS: &[&str] = &[
@@ -107,11 +112,26 @@ const PLAYERS: &[&str] = &[
     "/usr/local/bin/vlc",
     "/snap/bin/vlc",
     "/usr/bin/mpv",
+    "/usr/bin/ffplay",
     "/usr/local/bin/mpv",
+    "/usr/local/bin/ffplay",
 ];
 
 fn player_command(program: &Path, url: &str) -> Command {
     let mut command = Command::new(program);
+    if program.ends_with("ffplay") {
+        // Limit the initial Retina presentation surface. The player still
+        // receives the original video and can resize or go full screen.
+        #[cfg(target_os = "macos")]
+        command.args(["-x", "960", "-y", "540"]);
+        command.args([
+            "-autoexit",
+            "-window_title",
+            "TV Time",
+            "-protocol_whitelist",
+            "http,tcp",
+        ]);
+    }
     if program.ends_with("iina-cli") {
         command.arg("--no-stdin");
     }
@@ -123,7 +143,17 @@ fn player_command(program: &Path, url: &str) -> Command {
     command
 }
 
-pub fn launch(url: &str) -> Result<(), String> {
+impl Server {
+    pub fn launch(self) -> Result<Self, String> {
+        launch(&self.url, self.finished.clone())?;
+        Ok(self)
+    }
+    pub fn player_result(&self) -> Option<bool> {
+        self.finished.get().copied()
+    }
+}
+
+fn launch(url: &str, finished: Arc<OnceLock<bool>>) -> Result<(), String> {
     if !playback_url(url) {
         return Err("Invalid playback address.".into());
     }
@@ -132,8 +162,36 @@ pub fn launch(url: &str) -> Result<(), String> {
         if path.is_file()
             && let Ok(mut child) = player_command(path, url).spawn()
         {
+            // Some launchers hand off to an existing process and exit
+            // immediately. Only track players that own their own session.
+            let owned =
+                path.ends_with("ffplay") || path.ends_with("mpv") || path.ends_with("mpv.exe");
+            let session = Arc::downgrade(&finished);
             std::thread::spawn(move || {
-                let _ = child.wait();
+                if !owned {
+                    let _ = child.wait();
+                    return;
+                }
+                loop {
+                    match child.try_wait() {
+                        Ok(None) if session.strong_count() != 0 => {
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        Ok(None) => {
+                            // Stop only the process spawned for this stream.
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        status => {
+                            if let Some(finished) = session.upgrade() {
+                                let _ = finished
+                                    .set(status.is_ok_and(|s| s.is_some_and(|s| s.success())));
+                            }
+                            break;
+                        }
+                    }
+                }
             });
             return Ok(());
         }
@@ -141,11 +199,19 @@ pub fn launch(url: &str) -> Result<(), String> {
     open::that_detached(url).map_err(|_| "Could not launch a player or web browser.".into())
 }
 
-pub async fn serve(job: Job, index: usize) -> Result<Server, String> {
-    start(job, index, PIECE_WAIT).await
+/// Start the player only when the first bytes of the selected video have
+/// actually passed the engine's integrity check. A different file in a pack
+/// may account for all the progress visible in the queue.
+pub async fn buffered(job: Job, index: usize) -> Result<Server, String> {
+    start(job, index, PIECE_WAIT, true).await
 }
 
-async fn start(job: Job, index: usize, wait: Duration) -> Result<Server, String> {
+#[cfg(test)]
+async fn serve(job: Job, index: usize) -> Result<Server, String> {
+    start(job, index, PIECE_WAIT, false).await
+}
+
+async fn start(job: Job, index: usize, wait: Duration, buffer: bool) -> Result<Server, String> {
     let file = job.meta.files.get(index).ok_or("Video is unavailable.")?;
     if (!job.selected.is_empty() && !job.selected.contains(&index))
         || job.meta.piece_length == 0
@@ -183,6 +249,13 @@ async fn start(job: Job, index: usize, wait: Duration) -> Result<Server, String>
         path,
         wait,
     });
+    if buffer {
+        let first = video.job.meta.files[index].offset / u64::from(video.job.meta.piece_length);
+        let first = u32::try_from(first).map_err(|_| "Invalid first video piece.")?;
+        verified(&video, first).await.map_err(|_| {
+            "The first video piece is still unavailable. Try Stream again as the download progresses."
+        })?;
+    }
     let task = tokio::spawn(async move {
         let mut clients = JoinSet::new();
         loop {
@@ -201,6 +274,7 @@ async fn start(job: Job, index: usize, wait: Duration) -> Result<Server, String>
         id,
         url,
         _listener: Arc::new(Listener(task)),
+        finished: Default::default(),
     })
 }
 
@@ -377,7 +451,11 @@ async fn respond(mut socket: TcpStream, video: Arc<Video>) -> io::Result<()> {
         if let Some(header) = headers.take() {
             write(&mut socket, header.as_bytes()).await?
         }
-        write(&mut socket, slice).await?;
+        // Paused players and full decoder buffers can legitimately stop
+        // reading for minutes. The header deadline would truncate a valid
+        // response mid-piece. Client slots are bounded and dropping the
+        // listener cancels even a blocked write.
+        socket.write_all(slice).await?;
         cursor += count as u64;
     }
     Ok(())
@@ -515,7 +593,7 @@ mod tests {
     async fn missing_or_corrupt_pieces_are_never_exposed() {
         let (_dir, job, http) = fixture();
         write_piece(&job, 0);
-        let server = start(job.clone(), 1, Duration::from_millis(90))
+        let server = start(job.clone(), 1, Duration::from_millis(90), false)
             .await
             .unwrap();
         std::fs::write(job.root.join("pack/clip.mp4"), b"bad").unwrap();
@@ -583,7 +661,7 @@ mod tests {
             server.url.replace("video.mp4", "video.bat"),
             "--config".into(),
         ] {
-            assert!(launch(&bad).is_err())
+            assert!(launch(&bad, Default::default()).is_err())
         }
         for name in PLAYERS {
             let player = Path::new(name);

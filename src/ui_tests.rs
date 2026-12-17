@@ -1052,22 +1052,62 @@ fn calendar_keeps_previous_scene_until_latest_selection_is_ready() {
     assert_eq!(DisplayPrefs::load(app.store.as_ref()).intensity, 0);
 }
 
+#[test]
+fn wallpaper_is_scoped_to_visible_library_shows_and_calendar_views() {
+    let (dir, mut app) = fixture();
+    let path = dir.path().join("backdrop-1.jpg");
+    app.backdrop = Some(1);
+    app.library.hide_art = false;
+    assert!(app.calendar_art().is_none());
+    image::RgbImage::new(160, 90).save(&path).unwrap();
+    for mode in [appearance::Appearance::Light, appearance::Appearance::Dark] {
+        app.display.appearance = mode;
+        app.week = None;
+        assert_eq!(app.calendar_art(), Some(path.clone()));
+        app.week = Some(app.today);
+        assert_eq!(app.calendar_art(), Some(path.clone()));
+    }
+    app.library.hidden.insert(1);
+    assert!(app.calendar_art().is_none());
+    app.library.hidden.clear();
+    app.library.hide_art = true;
+    assert!(app.calendar_art().is_none());
+    app.library.hide_art = false;
+    app.display.intensity = 0;
+    assert!(app.calendar_art().is_none());
+    app.display.intensity = 34;
+    app.backlog = true;
+    assert!(app.calendar_art().is_none());
+    app.backlog = false;
+    for page in [Page::Library, Page::Discover, Page::Downloads] {
+        app.page = page;
+        assert!(app.calendar_art().is_none());
+    }
+    app.page = Page::Schedule;
+    app.library.shows.retain(|s| s.id != 1);
+    assert!(app.calendar_art().is_none());
+}
+
 #[tokio::test]
 #[ignore = "Fetches TVmaze landscape artwork into a temporary calendar fixture"]
 async fn live_calendar_wallpaper_themes() {
     let (dir, mut app) = fixture();
-    let id = crate::migration::TRAKT_BASE + 1039;
+    // This catalog historically listed an 828×315 title banner first.
+    let id = crate::migration::TRAKT_BASE + 104;
+    let path = dir.path().join(format!("backdrop-{id}.jpg"));
+    image::RgbImage::new(828, 315).save(&path).unwrap();
     assert!(
         artwork::load(
             provider::client().unwrap(),
             dir.path().into(),
             id,
-            Some(79257),
+            Some(367506),
             None,
             true
         )
         .await
     );
+    assert!(artwork::scene_ready(&path));
     let show = &mut app.library.shows[0];
     show.id = id;
     app.backdrop = Some(id);
@@ -1079,7 +1119,10 @@ async fn live_calendar_wallpaper_themes() {
         ("wallpaper-dark", appearance::Appearance::Dark),
     ] {
         app.display.appearance = mode;
+        app.week = None;
         snapshot(&app, name);
+        app.week = Some(app.today);
+        snapshot(&app, &format!("{name}-week"));
     }
 }
 

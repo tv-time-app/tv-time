@@ -246,6 +246,7 @@ impl Source {
             max_mb: self.max_mb,
             delay: self.delay,
             extra: self.extra.clone(),
+            routes: self.routes.clone(),
             rules: BTreeMap::new(),
         };
         if let Some(rule) = target.and_then(|(id, _)| self.rules.get(&id)) {

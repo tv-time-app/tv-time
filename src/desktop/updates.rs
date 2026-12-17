@@ -95,7 +95,18 @@ pub(super) async fn install(tag: String) -> Result<(), String> {
     if version(&tag).ok_or(INVALID)? <= version(env!("CARGO_PKG_VERSION")).ok_or(INVALID)? {
         return Err(INVALID.into());
     }
-    let name = asset()?;
+    let name = asset()?.to_owned();
+    #[cfg(target_os = "linux")]
+    let image = appimage::running()?;
+    #[cfg(target_os = "linux")]
+    let name = if image.is_some() {
+        format!(
+            "TV-Time-{}-Linux-x86_64.AppImage",
+            tag.trim_start_matches('v')
+        )
+    } else {
+        name
+    };
     // The numeric repository remains stable when the project changes owners.
     let repo: serde_json::Value = crate::provider::client()?
         .get("https://api.github.com/repositories/1499400851")
@@ -117,10 +128,97 @@ pub(super) async fn install(tag: String) -> Result<(), String> {
         .map_err(|_| "Cannot start update.")?;
     let sig = download(&client, format!("{url}.sig"), 64).await?;
     let bytes = download(&client, url, 256 * 1024 * 1024).await?;
-    tokio::task::spawn_blocking(move ||{
-        verify(include_bytes!("../../assets/update-ed25519.pub"),&tag,name,&bytes,&sig)?;
+    tokio::task::spawn_blocking(move || {
+        verify(include_bytes!("../../assets/update-ed25519.pub"), &tag, &name, &bytes, &sig)?;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = image {
+            return appimage::replace(&path, &bytes)
+                .map_err(|_| String::from("Cannot replace this AppImage. Move it to a writable folder or download the release manually."));
+        }
         replace(&bytes).map_err(|_|String::from("Could not install. Move TV Time to a writable location or download the release manually."))
     }).await.map_err(|_|"Update interrupted.")?
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod appimage {
+    use std::{
+        fs,
+        io::{self, Read, Write},
+        os::unix::fs::PermissionsExt,
+        path::Path,
+    };
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn running() -> Result<Option<std::path::PathBuf>, String> {
+        let Some(root) = std::env::var_os("APPDIR") else {
+            return Ok(None);
+        };
+        // An unrelated parent AppImage may pass on its environment.
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate TV Time.")?;
+        if Path::new(&root)
+            .join("usr/bin/tv-time")
+            .canonicalize()
+            .ok()
+            .as_ref()
+            != Some(&exe)
+        {
+            return Ok(None);
+        }
+        let path = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or("Cannot locate the original AppImage.")?;
+        Ok(Some(path))
+    }
+
+    fn type_two(bytes: &[u8]) -> bool {
+        bytes.starts_with(b"\x7fELF") && bytes.get(8..11) == Some(b"AI\x02")
+    }
+
+    // Replace the original portable image, never a file in its temporary
+    // mount or extract-and-run directory. A failed write leaves it intact.
+    pub(super) fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+        let old = path.symlink_metadata()?;
+        if !old.is_file() || !type_two(data) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut header = [0; 11];
+        fs::File::open(path)?.read_exact(&mut header)?;
+        if !type_two(&header) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(data)?;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(old.permissions().mode() & 0o777))?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn swaps_only_regular_images_and_preserves_execute_bits() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("TV Time.AppImage");
+        let link = dir.path().join("link");
+        let old = b"\x7fELF1234AI\x02old";
+        let new = b"\x7fELF1234AI\x02new";
+        fs::write(&image, b"other").unwrap();
+        assert!(replace(&image, new).is_err());
+        fs::write(&image, old).unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o751)).unwrap();
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        assert!(replace(&link, new).is_err());
+        assert!(replace(&image, b"bad").is_err());
+        assert_eq!(fs::read(&image).unwrap(), old);
+        replace(&image, new).unwrap();
+        assert_eq!(fs::read(&image).unwrap(), new);
+        assert_eq!(
+            image.metadata().unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]

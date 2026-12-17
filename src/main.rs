@@ -358,7 +358,7 @@ impl App {
         Task::perform(
             async move {
                 load.await;
-                if backdrop && path.is_file() {
+                if backdrop && artwork::scene_ready(&path) {
                     Msg::Backdrop(epoch, Some(id))
                 } else {
                     Msg::Redraw
@@ -430,7 +430,7 @@ impl App {
             self.backdrop = choices
                 .iter()
                 .map(|c| c.0)
-                .find(|id| dir.join(format!("backdrop-{id}.jpg")).is_file());
+                .find(|id| artwork::scene_ready(&dir.join(format!("backdrop-{id}.jpg"))));
         }
         self.backdrop_epoch += 1;
         let epoch = self.backdrop_epoch;
@@ -439,10 +439,10 @@ impl App {
             async move {
                 for (id, tvdb, art) in choices {
                     let cached = dir.join(format!("backdrop-{id}.jpg"));
-                    if !cached.is_file() {
+                    if !artwork::scene_ready(&cached) {
                         artwork::load(client.clone(), dir.clone(), id, tvdb, art, true).await;
                     }
-                    if cached.is_file() {
+                    if artwork::scene_ready(&cached) {
                         return Some(id);
                     }
                 }

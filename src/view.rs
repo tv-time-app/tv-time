@@ -172,51 +172,60 @@ fn icon<'a>(path: &str) -> Svg<'a> {
 const DL: &str = "M12 3V15M7 10L12 15L17 10M4 16V20H20V16";
 const INSPECTOR: f32 = 378.;
 impl App {
-    fn background(&self) -> Ui<'_> {
-        let p = self.colors();
-        if self.library.hide_art
-            || self.display.intensity == 0
+    pub(crate) fn calendar_art(&self) -> Option<std::path::PathBuf> {
+        if self.page != Page::Schedule
             || self.backlog
-            || self.page != Page::Schedule
+            || self.welcome.active
+            || self.library.hide_art
+            || self.display.intensity == 0
         {
-            return container(space().width(Fill).height(Fill))
-                .style(move |_| bg(p.paper))
-                .into();
+            return None;
         }
-        let art = self
-            .selection
-            .filter(|id| !self.library.hidden.contains(id))
-            .and_then(|id| self.cached("backdrop", id))
-            .or_else(|| {
-                self.backdrop
-                    .filter(|&id| {
-                        self.library.show(id).is_some() && !self.library.hidden.contains(&id)
-                    })
-                    .and_then(|id| self.cached("backdrop", id))
-            });
-        let opacity =
-            f32::from(self.display.intensity.min(55)) * if p.dark { 0.01 } else { 0.0047 };
-        if let Some(path) = art {
-            let scrim = if p.dark {
-                Color::BLACK.scale_alpha(0.62)
-            } else {
-                Color::WHITE.scale_alpha(0.50)
-            };
-            stack![
+        let id = self.backdrop?;
+        if self.library.hidden.contains(&id) || self.library.show(id).is_none() {
+            return None;
+        }
+        self.cached("backdrop", id)
+    }
+
+    fn background(&self, scene: Option<std::path::PathBuf>) -> Ui<'_> {
+        if let Some(path) = scene {
+            // One neutral shade across the entire window. Keep the original
+            // image opaque so a light system theme can't bleach its colors.
+            let shade = 1. - f32::from(self.display.intensity.min(55)) / 100.;
+            let overlay = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                .add_stop(0., Color::BLACK.scale_alpha((shade + 0.14).min(1.)))
+                .add_stop(0.3, Color::BLACK.scale_alpha(shade))
+                .add_stop(0.7, Color::BLACK.scale_alpha(shade))
+                .add_stop(1., Color::BLACK.scale_alpha((shade + 0.1).min(1.)));
+            return stack![
                 image(path)
                     .content_fit(ContentFit::Cover)
                     .width(Fill)
-                    .height(Fill)
-                    .opacity(opacity),
-                container(space().width(Fill).height(Fill)).style(move |_| bg(scrim))
+                    .height(Fill),
+                container(space().width(Fill).height(Fill))
+                    .style(move |_| container::Style::default().background(overlay))
             ]
             .width(Fill)
             .height(Fill)
-            .into()
-        } else {
-            space().width(Fill).height(Fill).into()
+            .into();
         }
+        // Only plain pages expose the native material underneath the header.
+        let paper = self.colors().paper;
+        let inset = if !native() {
+            0
+        } else if self.window.width < 980. {
+            103
+        } else {
+            116
+        };
+        column![
+            space().height(inset),
+            container(space().width(Fill).height(Fill)).style(move |_| bg(paper))
+        ]
+        .into()
     }
+
     pub fn view(&self) -> Ui<'_> {
         let lang = self.display.language;
         if self.store.is_none() {
@@ -235,6 +244,18 @@ impl App {
             .selection
             .and_then(|id| self.library.show(id))
             .filter(|_| self.page == Page::Library);
+        let scene = self.calendar_art();
+        let on_art = scene.is_some();
+        let calendar_colors = if on_art {
+            Colors {
+                muted: iced::color!(0xd6d6d6),
+                card: Color::TRANSPARENT,
+                line: Color::WHITE.scale_alpha(0.19),
+                ..Colors::new(true)
+            }
+        } else {
+            self.colors()
+        };
         let main = match self.page {
             Page::Library if detail.is_some() => self.show_page(detail.unwrap()),
             _ if self.welcome.active => self.welcome_view(),
@@ -243,8 +264,8 @@ impl App {
             Page::Library | Page::Discover => self.gallery(),
             Page::Transfers => self.transfers(),
             _ if self.backlog => self.backlog_view(),
-            _ if self.week.is_some() => self.week_board(),
-            _ => self.calendar(),
+            _ if self.week.is_some() => self.week_board(calendar_colors),
+            _ => self.calendar(calendar_colors, on_art),
         };
         let mut content = column![].height(Fill).width(Fill);
         if let Some(error) = &self.error
@@ -270,30 +291,22 @@ impl App {
         }
         let modal = self.settings;
         let blocked = modal.is_some() || self.services.finder.is_some();
-        let workspace: Ui<'_> = column![
-            self.toolbar(),
+        let header = column![
+            self.toolbar(on_art),
             if detail.is_none() && !self.welcome.active {
-                self.page_header()
+                self.page_header(on_art)
             } else {
                 space().height(0).into()
-            },
+            }
+        ];
+        let workspace: Ui<'_> = column![
+            themer(on_art.then(|| calendar_colors.theme()), header)
+                .text_color(|t| t.palette().text),
             content.push(split)
         ]
         .into();
         let mut layers = stack![
-            if native() {
-                let p = self.colors();
-                column![
-                    space().height(if self.window.width < 980. { 103 } else { 116 }),
-                    container(self.background())
-                        .width(Fill)
-                        .height(Fill)
-                        .style(move |_| bg(p.paper))
-                ]
-                .into()
-            } else {
-                self.background()
-            },
+            self.background(scene),
             workspace.map(move |msg| { if blocked { Msg::Redraw } else { msg } })
         ]
         .width(Fill)

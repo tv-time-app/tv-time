@@ -82,7 +82,7 @@ impl Layout {
     fn of(engine: Engine) -> Outcome<Self> {
         use Engine::*;
         let (row, name, size, seeds) = match engine {
-            Torznab | ShowRSS => return Err("Expected an HTML index.".into()),
+            Torznab | ShowRSS | FreeFilms => return Err("Expected an HTML index.".into()),
             ThePirateBay => (
                 "#searchResult tr",
                 "td a.detLink, td:nth-child(2) div a",
@@ -108,12 +108,7 @@ impl Layout {
                 ".resultdivbottonlength",
                 ".resultdivbottonseed",
             ),
-            KATws => (
-                "table.data tr[id]",
-                ".cellMainLink",
-                "td:nth-child(2)",
-                "td:nth-child(4)",
-            ),
+            KATws => return Err("KATws is retired.".into()),
             Knaben => (
                 "tr[data-id]",
                 "td:nth-child(2) a",
@@ -122,7 +117,7 @@ impl Layout {
             ),
             LimeTorrents => (
                 "tr[bgcolor], table.table2 tr",
-                "td div a:nth-of-type(2)",
+                "div.tt-name a[href^='/'][href*='torrent-'], td div a:nth-of-type(2)",
                 "td:nth-child(3)",
                 "td:nth-child(4)",
             ),
@@ -134,16 +129,16 @@ impl Layout {
             ),
             TheRarbg => ("tr.list-entry", "a[href*='/post-detail/']", "td.s", "td.se"),
             TorrentDownloads => (
-                "div[class*='grey_bar3']",
+                "div[class*='grey_bar3'], div.inner_container > div",
                 "p a[href*='/torrent/']",
                 "span:nth-of-type(4)",
                 "span:nth-of-type(3)",
             ),
             Uindex => (
-                "table.sr-table tr",
+                "table.sr-table tr, table.uk-table tr",
                 "a[href*='/details.php?id=']",
-                ".sr-col-size",
-                ".sr-col-seeders",
+                ".sr-col-size, td.c-size",
+                ".sr-col-seeders, td.c-seed",
             ),
         };
         Ok(Self {
@@ -175,24 +170,12 @@ fn links(engine: Engine, url: &Url, row: ElementRef<'_>) -> Outcome<(String, Str
     let mut previous = None;
     for item in row.select(&css("a[href]")) {
         let raw = item.attr("href").unwrap_or_default().trim();
-        let mut candidate = raw.to_owned();
-        if engine == Engine::KATws
-            && !raw.starts_with("magnet:")
-            && item.attr("data-download").is_some()
-        {
-            // Extract a magnet literal only. Do not follow the redirector.
-            if let Ok(wrapper) = url.join(raw)
-                && let Some((_, target)) = wrapper.query_pairs().find(|(key, _)| key == "url")
-            {
-                candidate = target.into_owned();
-            }
-        }
-        if let Some(hash) = identity(&candidate) {
+        if let Some(hash) = identity(raw) {
             if previous.as_ref().is_some_and(|prev| prev != &hash) {
                 return Err("Ambiguous source result.".into());
             }
             previous = Some(hash);
-            magnet = candidate;
+            magnet = raw.to_owned();
         } else if let Some(link) = transport::link(engine, url, raw, true) {
             if !torrent.is_empty() && torrent != link {
                 return Err("Ambiguous torrent links.".into());
@@ -242,11 +225,11 @@ fn row(engine: Engine, url: &Url, layout: &Layout, el: ElementRef<'_>) -> Option
         Engine::ThePirateBay => "td:nth-child(4)",
         Engine::Knaben => "td:nth-child(6)",
         Engine::Nyaa => "td:nth-child(7)",
-        Engine::LimeTorrents | Engine::KATws => "td:nth-child(5)",
+        Engine::LimeTorrents => "td:nth-child(5)",
         Engine::X1337 => "td.coll-3",
         Engine::TheRarbg => "td.le",
         Engine::ETag => "td.ly, td.ln",
-        Engine::Uindex => ".sr-col-leechers",
+        Engine::Uindex => ".sr-col-leechers, td.c-leech",
         Engine::TorrentDownloads => "span:nth-of-type(2)",
         _ => "",
     };
@@ -291,7 +274,37 @@ fn has_no_results(doc: &Html) -> bool {
 pub(super) fn parse(engine: Engine, url: &Url, page: &str) -> Outcome<Vec<Candidate>> {
     let doc = Html::parse_document(page);
     let mut out = Vec::new();
-    if engine == Engine::ShowRSS {
+    if engine == Engine::FreeFilms {
+        // The catalog has no search endpoint. Filter its film entries locally.
+        // Bind every link to the hash in the same list item and discard
+        // unrelated links, including the separate audio collection.
+        for el in doc.select(&css("li > p")).take(100) {
+            let Some(title) = el
+                .text()
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+            else {
+                continue;
+            };
+            let Ok((magnet, torrent)) = links(engine, url, el) else {
+                continue;
+            };
+            if !torrent.starts_with("https://webtorrent.io/torrents/")
+                || torrent.ends_with("/wired-cd.torrent")
+                || magnet_hash(&magnet).is_none()
+            {
+                continue;
+            }
+            out.push(Candidate {
+                origin: Some(engine),
+                title: title.into(),
+                magnet,
+                torrent,
+                ..Default::default()
+            });
+        }
+    } else if engine == Engine::ShowRSS {
         for el in doc.select(&css("ul.user-timeline li a[href]")).take(500) {
             let magnet = el.attr("href").unwrap_or_default();
             let title = text(el);

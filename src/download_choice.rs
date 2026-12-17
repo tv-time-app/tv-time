@@ -38,7 +38,7 @@ impl std::fmt::Debug for Candidate {
     }
 }
 
-struct Plan {
+pub(crate) struct Plan {
     names: Vec<Vec<String>>,
     ids: Vec<Id>,
     codes: BTreeSet<Code>,
@@ -49,7 +49,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn from_search(app: &App, source: &indexer::Source) -> Result<Self, String> {
+    pub(crate) fn from_search(app: &App, source: &indexer::Source) -> Result<Self, String> {
         let s = &app.services;
         let finder = s.finder.as_ref();
         let target = finder
@@ -106,6 +106,7 @@ impl Plan {
         } else {
             let name = finder
                 .and_then(|f| f.title.as_deref())
+                .filter(|v| !v.is_empty())
                 .unwrap_or(&plan.query);
             plan.names.push(words(name));
         }
@@ -272,11 +273,11 @@ pub fn candidates(app: &App, manual: Option<usize>) -> Result<Vec<Candidate>, St
     let mut source = s.source.for_target(target)?;
     // No service secret is needed for a pinned enclosure or a public result.
     source.key.clear();
-    for feed in &mut source.extra {
+    for feed in source.extra.iter_mut().chain(source.routes.values_mut()) {
         feed.key.clear();
     }
     let plan = Arc::new(Plan::from_search(app, &source)?);
-    let tag = serde_json::to_string(&plan.ids).map_err(|_| "Cannot prepare episode links.")?;
+    let tag = plan.tag()?;
     let mut ranked = vec![];
     if manual.is_some_and(|i| i >= s.results.len()) {
         return Err("Refresh the search and choose again.".into());
@@ -285,7 +286,7 @@ pub fn candidates(app: &App, manual: Option<usize>) -> Result<Vec<Candidate>, St
         if manual.is_some_and(|i| i != index) {
             continue;
         }
-        let engine = hit.origin.unwrap_or(Engine::Torznab);
+        let engine = hit.engine();
         if engine == Engine::KATws
             || !s.all_sources() && s.active_engine() != engine
             || hit.magnet.is_empty() && hit.detail.is_empty() && hit.torrent.is_empty()
@@ -299,7 +300,12 @@ pub fn candidates(app: &App, manual: Option<usize>) -> Result<Vec<Candidate>, St
                 continue;
             };
             let tokens = words(&hit.title);
-            if hit.seeds < source.min_seeds.max(1)
+            // The publisher catalog does not report peer counts. Keep
+            // explicit minimums and require a file plus a valid pinned hash.
+            let catalog = engine == Engine::FreeFilms
+                && !hit.torrent.is_empty()
+                && crate::sources::magnet_hash(&hit.magnet).is_some();
+            if hit.seeds < source.min_seeds.max(u64::from(!catalog))
                 || hit.bytes < source.min_mb.saturating_mul(1_000_000)
                 || source.max_mb > 0
                     && (hit.bytes == 0 || hit.bytes > source.max_mb.saturating_mul(1_000_000))
@@ -308,7 +314,11 @@ pub fn candidates(app: &App, manual: Option<usize>) -> Result<Vec<Candidate>, St
             {
                 continue;
             }
-            rank
+            if catalog && plan.movie && tokens == words(&plan.query) {
+                3
+            } else {
+                rank
+            }
         };
         ranked.push((Reverse((rank, hit.seeds)), index, engine))
     }
@@ -325,6 +335,7 @@ pub fn candidates(app: &App, manual: Option<usize>) -> Result<Vec<Candidate>, St
             let hit = s.results[i].clone();
             let mut source = source.clone();
             source.engine = engine;
+            source.routes.retain(|e, _| *e == engine);
             if engine != Engine::Torznab {
                 source.url.clear();
                 source.extra.clear();
@@ -445,7 +456,16 @@ fn file_code(meta: &Meta, path: &Path, names: &[Vec<String>]) -> Option<Code> {
 
 impl Candidate {
     pub fn select(&self, meta: &Meta) -> Vec<usize> {
-        let plan = &self.scope;
+        self.scope.select(meta)
+    }
+}
+
+impl Plan {
+    pub(crate) fn tag(&self) -> Result<String, String> {
+        serde_json::to_string(&self.ids).map_err(|_| "Cannot prepare episode links.".into())
+    }
+    pub(crate) fn select(&self, meta: &Meta) -> Vec<usize> {
+        let plan = self;
         let mut best = BTreeMap::new();
         for (index, file) in meta.files.iter().enumerate() {
             if file.length == 0 || !video(&file.path) {
@@ -745,6 +765,28 @@ mod tests {
         let unrelated = metadata("Test Bay Nights Complete", &["S01E01.mp4"]);
         assert!(c.select(&unrelated).is_empty());
         assert!(episode_tags("[[7,11]]", &unrelated, &[0], &app.library).is_empty());
+    }
+
+    #[test]
+    fn standalone_catalog_exact_match_precedes_copies_but_obeys_filters() {
+        let (_dir, mut app) = fixture(Scope::Show);
+        let _ = app.service(crate::integrations::Event::FindFile);
+        app.services.term = "Test Bay".into();
+        let mut catalog = hit("Test Bay", 0);
+        catalog.origin = Some(Engine::FreeFilms);
+        catalog.torrent = "https://webtorrent.io/torrents/fixture.torrent".into();
+        catalog.bytes = 0;
+        let mut copy = hit("Test Bay 1080p", 111);
+        copy.origin = Some(Engine::Nyaa);
+        app.services.results = vec![copy, catalog];
+        let matches = candidates(&app, None).unwrap();
+        assert_eq!(matches[0].hit.origin, Some(Engine::FreeFilms));
+        assert_eq!(matches[0].tag, "[]");
+        app.services.source.min_seeds = 1;
+        assert_eq!(candidates(&app, None).unwrap().len(), 1);
+        app.services.source.min_seeds = 0;
+        app.services.results[1].magnet.clear();
+        assert_eq!(candidates(&app, None).unwrap().len(), 1);
     }
 
     #[tokio::test]
